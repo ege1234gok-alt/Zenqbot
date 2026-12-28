@@ -1,0 +1,342 @@
+name: build
+on: [push, workflow_dispatch]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 9.2.1
+
+      - name: Mod dosyalarini olustur
+        run: |
+          mkdir -p src/main/java/botmod src/main/resources
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories {
+                  maven { url = 'https://maven.fabricmc.net/' }
+                  gradlePluginPortal()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = 'botmod'
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins {
+              id 'fabric-loom' version '1.14-SNAPSHOT'
+          }
+          version = '1.0.0'
+          dependencies {
+              minecraft 'com.mojang:minecraft:1.21.11'
+              mappings loom.officialMojangMappings()
+              modImplementation 'net.fabricmc:fabric-loader:0.18.4'
+              modImplementation 'net.fabricmc.fabric-api:fabric-api:0.139.5+1.21.11'
+          }
+          tasks.withType(JavaCompile).configureEach {
+              options.release = 21
+          }
+          EOF
+
+          cat > src/main/resources/fabric.mod.json <<'EOF'
+          {
+            "schemaVersion": 1,
+            "id": "botmod",
+            "version": "1.0.0",
+            "name": "Bot Mod",
+            "entrypoints": { "main": ["botmod.BotMod"] },
+            "depends": { "minecraft": "1.21.11", "fabricloader": ">=0.18.0", "fabric-api": "*" }
+          }
+          EOF
+
+          cat > src/main/java/botmod/BotMod.java <<'EOF'
+          package botmod;
+
+          import com.mojang.brigadier.arguments.StringArgumentType;
+          import com.mojang.brigadier.exceptions.CommandSyntaxException;
+          import net.fabricmc.api.ModInitializer;
+          import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+          import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+          import net.fabricmc.fabric.api.message.v1.ServerMessageEvents;
+          import net.minecraft.commands.*;
+          import net.minecraft.core.BlockPos;
+          import net.minecraft.core.component.DataComponents;
+          import net.minecraft.core.particles.ParticleTypes;
+          import net.minecraft.network.chat.Component;
+          import net.minecraft.server.MinecraftServer;
+          import net.minecraft.server.level.*;
+          import net.minecraft.world.*;
+          import net.minecraft.world.entity.*;
+          import net.minecraft.world.entity.monster.Enemy;
+          import net.minecraft.world.entity.player.Inventory;
+          import net.minecraft.world.entity.player.Player;
+          import net.minecraft.world.inventory.*;
+          import net.minecraft.world.item.*;
+          import net.minecraft.world.item.component.ItemLore;
+          import net.minecraft.world.level.block.Blocks;
+          import net.minecraft.world.phys.Vec3;
+          import java.util.*;
+
+          public class BotMod implements ModInitializer {
+              static final String[] TIERS = {"HT1","LT1","HT2","LT2","HT3","LT3","HT4","LT4","HT5","LT5"};
+              static final String[] MODES = {"vanilla","uhc","pot","nethpot","smp","sword","axe","mace"};
+              static final Item[] ICONS = {Items.END_CRYSTAL, Items.LAVA_BUCKET, Items.SPLASH_POTION, Items.NETHERITE_CHESTPLATE,
+                      Items.ENDER_PEARL, Items.DIAMOND_SWORD, Items.DIAMOND_AXE, Items.MACE};
+              static final List<String> NAMES = List.of("Wemmbu","FlameFrags","Parrot","Dream","Technoblade","Grian","Notch");
+              static final Random R = new Random();
+
+              static class Settings { int tier = 0, mode = 5; boolean follow = true, retaliate = true, monsters = false, chat = true; }
+              static class State { boolean fighting; int attack, heal, special, seen, totem; double vy; }
+              static final Map<UUID, Settings> SETTINGS = new HashMap<>();
+              static final Map<UUID, State> STATES = new HashMap<>();
+              static final Map<BlockPos, Integer> WEBS = new HashMap<>();
+              static final Map<BlockPos, ServerLevel> WEB_LEVELS = new HashMap<>();
+
+              static Settings settings(ServerPlayer p) { return SETTINGS.computeIfAbsent(p.getUUID(), k -> new Settings()); }
+              static void say(ServerPlayer p, String text) { p.sendSystemMessage(Component.literal(text)); }
+
+              @Override
+              public void onInitialize() {
+                  ServerTickEvents.END_SERVER_TICK.register(BotMod::tick);
+                  ServerMessageEvents.CHAT_MESSAGE.register((message, player, params) -> chat(player, message.signedContent()));
+                  CommandRegistrationCallback.EVENT.register((dispatcher, access, env) ->
+                      dispatcher.register(Commands.literal("bot")
+                          .executes(c -> spawn(c.getSource(), NAMES.get(R.nextInt(NAMES.size()))))
+                          .then(Commands.literal("settings").executes(c -> { open(c.getSource().getPlayerOrException()); return 1; }))
+                          .then(Commands.literal("tier").then(Commands.argument("tier", StringArgumentType.word())
+                              .suggests((c, b) -> SharedSuggestionProvider.suggest(TIERS, b))
+                              .executes(c -> choose(c.getSource(), TIERS, StringArgumentType.getString(c, "tier"), true))))
+                          .then(Commands.literal("mode").then(Commands.argument("mod", StringArgumentType.word())
+                              .suggests((c, b) -> SharedSuggestionProvider.suggest(MODES, b))
+                              .executes(c -> choose(c.getSource(), MODES, StringArgumentType.getString(c, "mod"), false))))
+                          .then(Commands.argument("isim", StringArgumentType.word())
+                              .executes(c -> spawn(c.getSource(), StringArgumentType.getString(c, "isim"))))));
+              }
+
+              static int choose(CommandSourceStack source, String[] list, String value, boolean tier) throws CommandSyntaxException {
+                  ServerPlayer p = source.getPlayerOrException();
+                  for (int i = 0; i < list.length; i++) {
+                      if (list[i].equalsIgnoreCase(value)) {
+                          if (tier) settings(p).tier = i; else settings(p).mode = i;
+                          say(p, "Seçildi: " + list[i]);
+                          return 1;
+                      }
+                  }
+                  say(p, "Seçenekler: " + String.join(", ", list));
+                  return 0;
+              }
+
+              static int spawn(CommandSourceStack source, String name) throws CommandSyntaxException {
+                  if (!name.matches("[A-Za-z0-9_]{1,16}")) return 0;
+                  ServerPlayer p = source.getPlayerOrException();
+                  MinecraftServer server = p.level().getServer();
+                  double yaw = Math.toRadians(p.getYRot());
+                  String command = String.format(Locale.ROOT,
+                      "execute in %s run summon minecraft:mannequin %.2f %.2f %.2f {profile:{name:\"%s\"},CustomName:\"%s\",CustomNameVisible:1b,hide_description:1b,Tags:[\"%s\"]}",
+                      p.level().dimension().identifier(), p.getX() - Math.sin(yaw) * 2, p.getY(), p.getZ() + Math.cos(yaw) * 2,
+                      name, name, "owner_" + p.getUUID());
+                  server.getCommands().performPrefixedCommand(server.createCommandSourceStack(), command);
+                  return 1;
+              }
+
+              static List<LivingEntity> bots(ServerPlayer p) {
+                  String tag = "owner_" + p.getUUID();
+                  return ((ServerLevel) p.level()).getEntitiesOfClass(LivingEntity.class, p.getBoundingBox().inflate(64),
+                      e -> e.isAlive() && e.getTags().contains(tag));
+              }
+
+              static void chat(ServerPlayer p, String text) {
+                  if (!settings(p).chat) return;
+                  String m = text.toLowerCase(Locale.forLanguageTag("tr"));
+                  for (LivingEntity bot : bots(p)) {
+                      State s = STATES.computeIfAbsent(bot.getUUID(), k -> new State());
+                      String reply;
+                      if (m.contains("dur") || m.contains("barış")) { s.fighting = false; settings(p).follow = false; reply = "Tamam, duruyorum."; }
+                      else if (m.contains("gel") || m.contains("takip")) { settings(p).follow = true; reply = "Geliyorum."; }
+                      else if (m.contains("savaş") || m.contains("pvp") || m.contains("1v1")) { s.fighting = true; reply = "Hadi bakalım, gg şimdiden."; }
+                      else if (m.contains("selam") || m.contains("merhaba") || m.startsWith("sa")) reply = "Selam!";
+                      else if (m.contains("naber") || m.contains("nasılsın")) reply = "İyiyim, sen?";
+                      else if (m.contains("tier")) reply = "Ben " + TIERS[settings(p).tier] + " oynuyorum.";
+                      else if (m.contains("gg")) reply = "gg";
+                      else reply = new String[]{"hmm", "olur", "1v1 atalım mı?", "anladım"}[R.nextInt(4)];
+                      p.level().getServer().execute(() -> say(p, "<" + bot.getName().getString() + "> " + reply));
+                  }
+              }
+
+              static void tick(MinecraftServer server) {
+                  WEBS.entrySet().removeIf(e -> {
+                      e.setValue(e.getValue() - 1);
+                      if (e.getValue() > 0) return false;
+                      ServerLevel level = WEB_LEVELS.remove(e.getKey());
+                      if (level.getBlockState(e.getKey()).is(Blocks.COBWEB)) level.removeBlock(e.getKey(), false);
+                      return true;
+                  });
+                  for (ServerPlayer p : server.getPlayerList().getPlayers())
+                      for (LivingEntity bot : bots(p))
+                          think((ServerLevel) p.level(), p, bot, STATES.computeIfAbsent(bot.getUUID(), k -> new State()), settings(p));
+              }
+
+              static void equip(LivingEntity bot, int mode) {
+                  boolean nether = mode == 0 || mode == 3 || mode == 4 || mode == 7;
+                  bot.setItemSlot(EquipmentSlot.HEAD, new ItemStack(nether ? Items.NETHERITE_HELMET : Items.DIAMOND_HELMET));
+                  bot.setItemSlot(EquipmentSlot.CHEST, new ItemStack(nether ? Items.NETHERITE_CHESTPLATE : Items.DIAMOND_CHESTPLATE));
+                  bot.setItemSlot(EquipmentSlot.LEGS, new ItemStack(nether ? Items.NETHERITE_LEGGINGS : Items.DIAMOND_LEGGINGS));
+                  bot.setItemSlot(EquipmentSlot.FEET, new ItemStack(nether ? Items.NETHERITE_BOOTS : Items.DIAMOND_BOOTS));
+                  Item weapon = mode == 6 ? Items.DIAMOND_AXE : mode == 7 ? Items.MACE : nether ? Items.NETHERITE_SWORD : Items.DIAMOND_SWORD;
+                  bot.setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(weapon));
+              }
+
+              static void think(ServerLevel level, ServerPlayer p, LivingEntity bot, State s, Settings set) {
+                  double skill = (9 - set.tier) / 9.0;
+                  if (s.seen != set.mode + 1) { equip(bot, set.mode); s.seen = set.mode + 1; }
+                  boolean totemMode = set.mode == 0 || set.mode == 4;
+                  if (totemMode && bot.getOffhandItem().isEmpty() && ++s.totem > 40 - 35 * skill) {
+                      bot.setItemSlot(EquipmentSlot.OFFHAND, new ItemStack(Items.TOTEM_OF_UNDYING));
+                      s.totem = 0;
+                  }
+                  if (!totemMode) bot.setItemSlot(EquipmentSlot.OFFHAND, ItemStack.EMPTY);
+                  if (set.retaliate && bot.getLastHurtByMob() == p && bot.tickCount - bot.getLastHurtByMobTimestamp() < 5) s.fighting = true;
+                  if (!p.isAlive() || p.isCreative() || p.isSpectator()) s.fighting = false;
+
+                  LivingEntity target = s.fighting ? p : null;
+                  if (target == null && set.monsters) {
+                      for (LivingEntity e : level.getEntitiesOfClass(LivingEntity.class, bot.getBoundingBox().inflate(10),
+                              e -> e instanceof Enemy && e.isAlive())) { target = e; break; }
+                  }
+                  if (target == null && !set.follow) return;
+                  LivingEntity goal = target != null ? target : p;
+                  if (bot.distanceTo(p) > 32) { bot.teleportTo(p.getX(), p.getY(), p.getZ()); return; }
+
+                  double dx = goal.getX() - bot.getX(), dz = goal.getZ() - bot.getZ();
+                  double d = Math.max(0.01, Math.sqrt(dx * dx + dz * dz));
+                  float yaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
+                  bot.setYRot(yaw); bot.setYHeadRot(yaw); bot.setYBodyRot(yaw);
+                  s.attack--; s.heal--; s.special--;
+
+                  double forward = d > (target == null ? 3 : 2.6) ? 0.17 + 0.12 * skill : 0;
+                  double side = 0;
+                  if (target != null && d < 5) {
+                      side = ((bot.tickCount / (int) (30 - 20 * skill)) % 2 == 0 ? 1 : -1) * 0.16 * skill;
+                      if (s.attack > 8 && R.nextDouble() < skill) forward = -0.15;
+                  }
+                  if (bot.onGround()) s.vy = -0.08; else s.vy = (s.vy - 0.08) * 0.98;
+                  if (bot.onGround() && bot.horizontalCollision) s.vy = 0.42;
+                  if (target != null && bot.onGround() && d < 3.5 && s.attack <= 5 && R.nextDouble() < skill * 0.5) s.vy = 0.42;
+                  if (set.mode == 7 && target != null && bot.onGround() && d < 6 && s.special <= 0) {
+                      s.vy = 1.0; s.special = (int) (160 - 100 * skill);
+                      level.sendParticles(ParticleTypes.GUST, bot.getX(), bot.getY(), bot.getZ(), 1, 0, 0, 0, 0);
+                  }
+                  bot.move(MoverType.SELF, new Vec3(dx / d * forward - dz / d * side, s.vy, dz / d * forward + dx / d * side));
+
+                  if (target == null) return;
+
+                  boolean healer = set.mode >= 1 && set.mode <= 4;
+                  if (healer && s.heal <= 0 && bot.getHealth() < 6 + 8 * skill) {
+                      bot.heal(set.mode == 2 || set.mode == 3 ? 8 : 6);
+                      s.heal = (int) (200 - 140 * skill);
+                      level.sendParticles(ParticleTypes.HEART, bot.getX(), bot.getY() + 2, bot.getZ(), 5, 0.3, 0.3, 0.3, 0);
+                  }
+                  if (set.mode == 1 && s.special <= 0 && d < 4) {
+                      BlockPos pos = target.blockPosition();
+                      if (level.getBlockState(pos).isAir()) {
+                          level.setBlockAndUpdate(pos, Blocks.COBWEB.defaultBlockState());
+                          WEBS.put(pos, 60); WEB_LEVELS.put(pos, level);
+                      }
+                      s.special = (int) (200 - 120 * skill);
+                  }
+                  if (set.mode == 0 && s.special <= 0 && d < 5) {
+                      level.sendParticles(ParticleTypes.EXPLOSION, target.getX(), target.getY(), target.getZ(), 1, 0, 0, 0, 0);
+                      target.hurtServer(level, level.damageSources().explosion(bot, bot), (float) (6 + 8 * skill));
+                      s.special = (int) (80 - 55 * skill);
+                  }
+
+                  if (s.attack > 0 || bot.distanceTo(target) > 2.6 + 0.4 * skill || !bot.hasLineOfSight(target)) return;
+                  int cooldown = set.mode == 6 ? 20 : set.mode == 7 ? 24 : 12;
+                  s.attack = cooldown + (int) ((1 - skill) * 12);
+                  bot.swing(InteractionHand.MAIN_HAND, true);
+                  if (R.nextDouble() > 0.45 + 0.53 * skill) return;
+
+                  if (target == p && p.isBlocking() && R.nextDouble() < skill) {
+                      p.getCooldowns().addCooldown(p.getUseItem(), 100);
+                      p.stopUsingItem();
+                      s.attack = 4;
+                      return;
+                  }
+                  boolean falling = !bot.onGround() && s.vy < 0;
+                  float damage = set.mode == 6 ? 10 : 7;
+                  if (falling) damage *= 1.5f;
+                  if (set.mode == 7 && falling && bot.fallDistance > 1.5) damage = 12 + (float) bot.fallDistance * 2;
+                  if (target.hurtServer(level, level.damageSources().mobAttack(bot), damage)) {
+                      bot.resetFallDistance();
+                      target.knockback(0.2 * skill, -dx / d, -dz / d);
+                      target.hurtMarked = true;
+                  }
+              }
+
+              static ItemStack icon(Item item, String name, boolean selected, String info) {
+                  ItemStack stack = new ItemStack(item);
+                  stack.set(DataComponents.CUSTOM_NAME, Component.literal(name));
+                  stack.set(DataComponents.LORE, new ItemLore(List.of(Component.literal(info))));
+                  stack.set(DataComponents.ENCHANTMENT_GLINT_OVERRIDE, selected);
+                  return stack;
+              }
+
+              static void fill(SimpleContainer box, Settings s) {
+                  for (int i = 0; i < 8; i++) box.setItem(i, icon(ICONS[i], "Mod: " + MODES[i], s.mode == i, "Oyun modunu seç"));
+                  for (int i = 0; i < 10; i++) box.setItem(9 + i, icon(i < 2 ? Items.NETHER_STAR : i < 6 ? Items.GOLD_INGOT : Items.IRON_INGOT,
+                      TIERS[i], s.tier == i, i == 0 ? "En güçlü" : i == 9 ? "En kolay" : "Zorluk seç"));
+                  box.setItem(20, icon(Items.LEAD, "Takip: " + onOff(s.follow), s.follow, "Bot seni takip eder"));
+                  box.setItem(21, icon(Items.SHIELD, "Karşılık: " + onOff(s.retaliate), s.retaliate, "Vurursan savaşır"));
+                  box.setItem(22, icon(Items.ZOMBIE_HEAD, "Canavar avı: " + onOff(s.monsters), s.monsters, "Canavarlara saldırır"));
+                  box.setItem(23, icon(Items.WRITABLE_BOOK, "Sohbet: " + onOff(s.chat), s.chat, "Chatte cevap verir"));
+                  box.setItem(24, icon(Items.GOLDEN_APPLE, "Botları iyileştir", false, "Canlarını doldurur"));
+                  box.setItem(26, icon(Items.BARRIER, "Botları sil", false, "Tüm botlarını kaldırır"));
+              }
+
+              static String onOff(boolean b) { return b ? "Açık" : "Kapalı"; }
+
+              static void open(ServerPlayer p) {
+                  SimpleContainer box = new SimpleContainer(27);
+                  fill(box, settings(p));
+                  p.openMenu(new SimpleMenuProvider((id, inv, pl) -> new Menu(id, inv, box), Component.literal("Bot Ayarları")));
+              }
+
+              static class Menu extends ChestMenu {
+                  final SimpleContainer box;
+                  Menu(int id, Inventory inv, SimpleContainer box) {
+                      super(MenuType.GENERIC_9x3, id, inv, box, 3);
+                      this.box = box;
+                  }
+                  @Override
+                  public ItemStack quickMoveStack(Player player, int slot) { return ItemStack.EMPTY; }
+                  @Override
+                  public void clicked(int slot, int button, ClickType type, Player player) {
+                      ServerPlayer p = (ServerPlayer) player;
+                      Settings s = settings(p);
+                      if (slot >= 0 && slot < 8) s.mode = slot;
+                      else if (slot >= 9 && slot < 19) s.tier = slot - 9;
+                      else if (slot == 20) s.follow = !s.follow;
+                      else if (slot == 21) { s.retaliate = !s.retaliate; bots(p).forEach(b -> STATES.remove(b.getUUID())); }
+                      else if (slot == 22) s.monsters = !s.monsters;
+                      else if (slot == 23) s.chat = !s.chat;
+                      else if (slot == 24) bots(p).forEach(b -> b.setHealth(b.getMaxHealth()));
+                      else if (slot == 26) bots(p).forEach(Entity::discard);
+                      fill(box, s);
+                      sendAllDataToRemote();
+                  }
+              }
+          }
+          EOF
+
+      - run: gradle build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: botmod-jar
+          path: build/libs/botmod-1.0.0.jar
