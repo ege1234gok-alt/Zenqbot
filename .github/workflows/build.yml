@@ -82,6 +82,16 @@ jobs:
           import net.minecraft.world.level.block.Blocks;
           import net.minecraft.world.phys.Vec3;
           import java.util.*;
+          import com.mojang.authlib.GameProfile;
+          import io.netty.channel.embedded.EmbeddedChannel;
+          import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
+          import net.minecraft.core.UUIDUtil;
+          import net.minecraft.network.Connection;
+          import net.minecraft.network.protocol.PacketFlow;
+          import net.minecraft.network.protocol.game.ServerboundPlayerLoadedPacket;
+          import net.minecraft.server.network.CommonListenerCookie;
+          import net.minecraft.world.effect.MobEffectInstance;
+          import net.minecraft.world.effect.MobEffects;
 
           public class BotMod implements ModInitializer {
               static final String[] TIERS = {"HT1","LT1","HT2","LT2","HT3","LT3","HT4","LT4","HT5","LT5"};
@@ -98,25 +108,31 @@ jobs:
               static final Map<BlockPos, Integer> WEBS = new HashMap<>();
               static final Map<BlockPos, ServerLevel> WEB_LEVELS = new HashMap<>();
 
+              record Bot(ServerPlayer player, UUID owner, EmbeddedChannel channel) {}
+              static final Map<UUID, Bot> BOTS = new LinkedHashMap<>();
               static Settings settings(ServerPlayer p) { return SETTINGS.computeIfAbsent(p.getUUID(), k -> new Settings()); }
               static void say(ServerPlayer p, String text) { p.sendSystemMessage(Component.literal(text)); }
 
               @Override
               public void onInitialize() {
                   ServerTickEvents.END_SERVER_TICK.register(BotMod::tick);
+                  ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+                      new ArrayList<>(BOTS.values()).forEach(b -> remove(b.player()));
+                  });
                   ServerMessageEvents.CHAT_MESSAGE.register((message, player, params) -> chat(player, message.signedContent()));
                   CommandRegistrationCallback.EVENT.register((dispatcher, access, env) ->
                       dispatcher.register(Commands.literal("bot")
-                          .executes(c -> spawn(c.getSource(), NAMES.get(R.nextInt(NAMES.size()))))
+                          .then(Commands.literal("spawn")
+                              .executes(c -> spawn(c.getSource(), NAMES.get(R.nextInt(NAMES.size()))))
+                              .then(Commands.argument("isim", StringArgumentType.word())
+                                  .executes(c -> spawn(c.getSource(), StringArgumentType.getString(c, "isim")))))
                           .then(Commands.literal("settings").executes(c -> { open(c.getSource().getPlayerOrException()); return 1; }))
                           .then(Commands.literal("tier").then(Commands.argument("tier", StringArgumentType.word())
                               .suggests((c, b) -> SharedSuggestionProvider.suggest(TIERS, b))
                               .executes(c -> choose(c.getSource(), TIERS, StringArgumentType.getString(c, "tier"), true))))
                           .then(Commands.literal("mode").then(Commands.argument("mod", StringArgumentType.word())
                               .suggests((c, b) -> SharedSuggestionProvider.suggest(MODES, b))
-                              .executes(c -> choose(c.getSource(), MODES, StringArgumentType.getString(c, "mod"), false))))
-                          .then(Commands.argument("isim", StringArgumentType.word())
-                              .executes(c -> spawn(c.getSource(), StringArgumentType.getString(c, "isim"))))));
+                              .executes(c -> choose(c.getSource(), MODES, StringArgumentType.getString(c, "mod"), false))))));
               }
 
               static int choose(CommandSourceStack source, String[] list, String value, boolean tier) throws CommandSyntaxException {
@@ -133,28 +149,47 @@ jobs:
               }
 
               static int spawn(CommandSourceStack source, String name) throws CommandSyntaxException {
-                  if (!name.matches("[A-Za-z0-9_]{1,16}")) return 0;
                   ServerPlayer p = source.getPlayerOrException();
                   MinecraftServer server = p.level().getServer();
+                  if (!name.matches("[A-Za-z0-9_]{1,16}") || server.getPlayerList().getPlayerByName(name) != null) {
+                      say(p, "Bu isim kullanılamıyor");
+                      return 0;
+                  }
+                  UUID id = UUIDUtil.createOfflinePlayerUUID("bot:" + name);
+                  GameProfile profile = server.services().profileResolver().fetchByName(name)
+                      .map(real -> new GameProfile(id, name, real.properties()))
+                      .orElseGet(() -> new GameProfile(id, name));
+                  ServerLevel level = (ServerLevel) p.level();
+                  ServerPlayer bot = new ServerPlayer(server, level, profile, ClientInformation.createDefault());
+                  Connection connection = new Connection(PacketFlow.SERVERBOUND);
+                  EmbeddedChannel channel = new EmbeddedChannel(connection);
+                  server.getPlayerList().placeNewPlayer(connection, bot, CommonListenerCookie.createInitial(profile, false));
+                  bot.connection.handleAcceptPlayerLoad(new ServerboundPlayerLoadedPacket());
                   double yaw = Math.toRadians(p.getYRot());
-                  String command = String.format(Locale.ROOT,
-                      "execute in %s run summon minecraft:mannequin %.2f %.2f %.2f {profile:{name:\"%s\"},CustomName:\"%s\",CustomNameVisible:1b,hide_description:1b,Tags:[\"%s\"]}",
-                      p.level().dimension().identifier(), p.getX() - Math.sin(yaw) * 2, p.getY(), p.getZ() + Math.cos(yaw) * 2,
-                      name, name, "owner_" + p.getUUID());
-                  server.getCommands().performPrefixedCommand(server.createCommandSourceStack(), command);
+                  bot.teleportTo(level, p.getX() - Math.sin(yaw) * 2, p.getY(), p.getZ() + Math.cos(yaw) * 2,
+                      Set.of(), p.getYRot() + 180, 0, true);
+                  bot.setGameMode(net.minecraft.world.level.GameType.SURVIVAL);
+                  bot.getInventory().clearContent();
+                  bot.setHealth(bot.getMaxHealth());
+                  BOTS.put(bot.getUUID(), new Bot(bot, p.getUUID(), channel));
                   return 1;
               }
 
-              static List<LivingEntity> bots(ServerPlayer p) {
-                  String tag = "owner_" + p.getUUID();
-                  return ((ServerLevel) p.level()).getEntitiesOfClass(LivingEntity.class, p.getBoundingBox().inflate(64),
-                      e -> e.isAlive() && e.getTags().contains(tag));
+              static void remove(ServerPlayer bot) {
+                  if (BOTS.remove(bot.getUUID()) == null) return;
+                  STATES.remove(bot.getUUID());
+                  bot.level().getServer().getPlayerList().remove(bot);
+              }
+
+              static List<ServerPlayer> bots(ServerPlayer p) {
+                  return BOTS.values().stream().filter(b -> b.owner().equals(p.getUUID()) && b.player().level() == p.level())
+                      .map(Bot::player).toList();
               }
 
               static void chat(ServerPlayer p, String text) {
                   if (!settings(p).chat) return;
                   String m = text.toLowerCase(Locale.forLanguageTag("tr"));
-                  for (LivingEntity bot : bots(p)) {
+                  for (ServerPlayer bot : bots(p)) {
                       State s = STATES.computeIfAbsent(bot.getUUID(), k -> new State());
                       String reply;
                       if (m.contains("dur") || m.contains("barış")) { s.fighting = false; settings(p).follow = false; reply = "Tamam, duruyorum."; }
@@ -177,30 +212,64 @@ jobs:
                       if (level.getBlockState(e.getKey()).is(Blocks.COBWEB)) level.removeBlock(e.getKey(), false);
                       return true;
                   });
-                  for (ServerPlayer p : server.getPlayerList().getPlayers())
-                      for (LivingEntity bot : bots(p))
-                          think((ServerLevel) p.level(), p, bot, STATES.computeIfAbsent(bot.getUUID(), k -> new State()), settings(p));
+                  for (Bot b : new ArrayList<>(BOTS.values())) {
+                      ServerPlayer bot = b.player(), p = server.getPlayerList().getPlayer(b.owner());
+                      b.channel().runPendingTasks();
+                      b.channel().releaseOutbound();
+                      if (p == null || !bot.isAlive() || bot.level() != p.level()) { remove(bot); continue; }
+                      bot.doTick();
+                      think((ServerLevel) p.level(), p, bot, STATES.computeIfAbsent(bot.getUUID(), k -> new State()), settings(p));
+                  }
               }
 
-              static void equip(LivingEntity bot, int mode) {
-                  boolean nether = mode == 0 || mode == 3 || mode == 4 || mode == 7;
-                  bot.setItemSlot(EquipmentSlot.HEAD, new ItemStack(nether ? Items.NETHERITE_HELMET : Items.DIAMOND_HELMET));
-                  bot.setItemSlot(EquipmentSlot.CHEST, new ItemStack(nether ? Items.NETHERITE_CHESTPLATE : Items.DIAMOND_CHESTPLATE));
-                  bot.setItemSlot(EquipmentSlot.LEGS, new ItemStack(nether ? Items.NETHERITE_LEGGINGS : Items.DIAMOND_LEGGINGS));
-                  bot.setItemSlot(EquipmentSlot.FEET, new ItemStack(nether ? Items.NETHERITE_BOOTS : Items.DIAMOND_BOOTS));
-                  Item weapon = mode == 6 ? Items.DIAMOND_AXE : mode == 7 ? Items.MACE : nether ? Items.NETHERITE_SWORD : Items.DIAMOND_SWORD;
-                  bot.setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(weapon));
+              static int find(ServerPlayer bot, Item item) {
+                  for (int i = 0; i < 36; i++) if (bot.getInventory().getItem(i).is(item)) return i;
+                  return -1;
               }
 
-              static void think(ServerLevel level, ServerPlayer p, LivingEntity bot, State s, Settings set) {
+              static boolean use(ServerPlayer bot, Item item) {
+                  int i = find(bot, item);
+                  if (i < 0) return false;
+                  bot.getInventory().getItem(i).shrink(1);
+                  return true;
+              }
+
+              static void gear(ServerPlayer bot, int mode) {
+                  Inventory inv = bot.getInventory();
+                  for (int i = 0; i < 36; i++) {
+                      ItemStack stack = inv.getItem(i);
+                      if (stack.isEmpty()) continue;
+                      EquipmentSlot slot = bot.getEquippableSlotForItem(stack);
+                      if (slot.getType() == EquipmentSlot.Type.HUMANOID_ARMOR && bot.getItemBySlot(slot).isEmpty()) {
+                          bot.setItemSlot(slot, stack.copy());
+                          inv.setItem(i, ItemStack.EMPTY);
+                      }
+                  }
+                  Item[] weapons = mode == 6 ? new Item[]{Items.NETHERITE_AXE, Items.DIAMOND_AXE, Items.IRON_AXE}
+                      : mode == 7 ? new Item[]{Items.MACE}
+                      : new Item[]{Items.NETHERITE_SWORD, Items.DIAMOND_SWORD, Items.IRON_SWORD, Items.STONE_SWORD};
+                  for (Item weapon : weapons) {
+                      int i = find(bot, weapon);
+                      if (i < 0) continue;
+                      int hand = inv.getSelectedSlot();
+                      if (i != hand) {
+                          ItemStack old = inv.getItem(hand);
+                          inv.setItem(hand, inv.getItem(i));
+                          inv.setItem(i, old);
+                      }
+                      return;
+                  }
+              }
+
+              static void think(ServerLevel level, ServerPlayer p, ServerPlayer bot, State s, Settings set) {
                   double skill = (9 - set.tier) / 9.0;
-                  if (s.seen != set.mode + 1) { equip(bot, set.mode); s.seen = set.mode + 1; }
-                  boolean totemMode = set.mode == 0 || set.mode == 4;
-                  if (totemMode && bot.getOffhandItem().isEmpty() && ++s.totem > 40 - 35 * skill) {
-                      bot.setItemSlot(EquipmentSlot.OFFHAND, new ItemStack(Items.TOTEM_OF_UNDYING));
+                  gear(bot, set.mode);
+                  if (bot.getOffhandItem().isEmpty() && find(bot, Items.TOTEM_OF_UNDYING) >= 0 && ++s.totem > 40 - 35 * skill) {
+                      int i = find(bot, Items.TOTEM_OF_UNDYING);
+                      bot.setItemSlot(EquipmentSlot.OFFHAND, bot.getInventory().getItem(i).copy());
+                      bot.getInventory().setItem(i, ItemStack.EMPTY);
                       s.totem = 0;
                   }
-                  if (!totemMode) bot.setItemSlot(EquipmentSlot.OFFHAND, ItemStack.EMPTY);
                   if (set.retaliate && bot.getLastHurtByMob() == p && bot.tickCount - bot.getLastHurtByMobTimestamp() < 5) s.fighting = true;
                   if (!p.isAlive() || p.isCreative() || p.isSpectator()) s.fighting = false;
 
@@ -209,9 +278,9 @@ jobs:
                       for (LivingEntity e : level.getEntitiesOfClass(LivingEntity.class, bot.getBoundingBox().inflate(10),
                               e -> e instanceof Enemy && e.isAlive())) { target = e; break; }
                   }
-                  if (target == null && !set.follow) return;
                   LivingEntity goal = target != null ? target : p;
-                  if (bot.distanceTo(p) > 32) { bot.teleportTo(p.getX(), p.getY(), p.getZ()); return; }
+                  boolean walk = target != null || set.follow;
+                  if (walk && bot.distanceTo(p) > 32) { bot.teleportTo(p.getX(), p.getY(), p.getZ()); return; }
 
                   double dx = goal.getX() - bot.getX(), dz = goal.getZ() - bot.getZ();
                   double d = Math.max(0.01, Math.sqrt(dx * dx + dz * dz));
@@ -219,64 +288,57 @@ jobs:
                   bot.setYRot(yaw); bot.setYHeadRot(yaw); bot.setYBodyRot(yaw);
                   s.attack--; s.heal--; s.special--;
 
-                  double forward = d > (target == null ? 3 : 2.6) ? 0.17 + 0.12 * skill : 0;
+                  double forward = walk && d > (target == null ? 3 : 2.6) ? 0.17 + 0.12 * skill : 0;
                   double side = 0;
                   if (target != null && d < 5) {
                       side = ((bot.tickCount / (int) (30 - 20 * skill)) % 2 == 0 ? 1 : -1) * 0.16 * skill;
                       if (s.attack > 8 && R.nextDouble() < skill) forward = -0.15;
                   }
+                  Vec3 push = bot.getDeltaMovement();
                   if (bot.onGround()) s.vy = -0.08; else s.vy = (s.vy - 0.08) * 0.98;
+                  if (push.y > 0.1) s.vy = push.y;
                   if (bot.onGround() && bot.horizontalCollision) s.vy = 0.42;
                   if (target != null && bot.onGround() && d < 3.5 && s.attack <= 5 && R.nextDouble() < skill * 0.5) s.vy = 0.42;
-                  if (set.mode == 7 && target != null && bot.onGround() && d < 6 && s.special <= 0) {
+                  if (set.mode == 7 && target != null && bot.onGround() && d < 6 && s.special <= 0 && use(bot, Items.WIND_CHARGE)) {
                       s.vy = 1.0; s.special = (int) (160 - 100 * skill);
-                      level.sendParticles(ParticleTypes.GUST, bot.getX(), bot.getY(), bot.getZ(), 1, 0, 0, 0, 0);
                   }
-                  bot.move(MoverType.SELF, new Vec3(dx / d * forward - dz / d * side, s.vy, dz / d * forward + dx / d * side));
+                  double oldX = bot.getX(), oldY = bot.getY(), oldZ = bot.getZ();
+                  bot.move(MoverType.SELF, new Vec3(dx / d * forward - dz / d * side + push.x, s.vy, dz / d * forward + dx / d * side + push.z));
+                  bot.setDeltaMovement(push.x * 0.6, 0, push.z * 0.6);
+                  bot.doCheckFallDamage(bot.getX() - oldX, bot.getY() - oldY, bot.getZ() - oldZ, bot.onGround());
+                  level.getChunkSource().move(bot);
 
                   if (target == null) return;
 
-                  boolean healer = set.mode >= 1 && set.mode <= 4;
-                  if (healer && s.heal <= 0 && bot.getHealth() < 6 + 8 * skill) {
-                      bot.heal(set.mode == 2 || set.mode == 3 ? 8 : 6);
-                      s.heal = (int) (200 - 140 * skill);
-                      level.sendParticles(ParticleTypes.HEART, bot.getX(), bot.getY() + 2, bot.getZ(), 5, 0.3, 0.3, 0.3, 0);
+                  if (s.heal <= 0 && bot.getHealth() < 6 + 8 * skill) {
+                      if (use(bot, Items.SPLASH_POTION)) {
+                          bot.heal(8);
+                          s.heal = (int) (100 - 70 * skill);
+                      } else if (use(bot, Items.GOLDEN_APPLE)) {
+                          bot.addEffect(new MobEffectInstance(MobEffects.REGENERATION, 100, 1));
+                          bot.addEffect(new MobEffectInstance(MobEffects.ABSORPTION, 2400, 0));
+                          s.heal = (int) (200 - 100 * skill);
+                      }
                   }
                   if (set.mode == 1 && s.special <= 0 && d < 4) {
                       BlockPos pos = target.blockPosition();
-                      if (level.getBlockState(pos).isAir()) {
+                      if (level.getBlockState(pos).isAir() && use(bot, Items.COBWEB)) {
                           level.setBlockAndUpdate(pos, Blocks.COBWEB.defaultBlockState());
                           WEBS.put(pos, 60); WEB_LEVELS.put(pos, level);
                       }
                       s.special = (int) (200 - 120 * skill);
                   }
-                  if (set.mode == 0 && s.special <= 0 && d < 5) {
+                  if (set.mode == 0 && s.special <= 0 && d < 5 && use(bot, Items.END_CRYSTAL)) {
                       level.sendParticles(ParticleTypes.EXPLOSION, target.getX(), target.getY(), target.getZ(), 1, 0, 0, 0, 0);
                       target.hurtServer(level, level.damageSources().explosion(bot, bot), (float) (6 + 8 * skill));
                       s.special = (int) (80 - 55 * skill);
                   }
 
                   if (s.attack > 0 || bot.distanceTo(target) > 2.6 + 0.4 * skill || !bot.hasLineOfSight(target)) return;
-                  int cooldown = set.mode == 6 ? 20 : set.mode == 7 ? 24 : 12;
-                  s.attack = cooldown + (int) ((1 - skill) * 12);
+                  if (bot.getAttackStrengthScale(0.5f) < 0.3 + 0.65 * skill) return;
+                  s.attack = 2 + (int) ((1 - skill) * 12);
                   bot.swing(InteractionHand.MAIN_HAND, true);
-                  if (R.nextDouble() > 0.45 + 0.53 * skill) return;
-
-                  if (target == p && p.isBlocking() && R.nextDouble() < skill) {
-                      p.getCooldowns().addCooldown(p.getUseItem(), 100);
-                      p.stopUsingItem();
-                      s.attack = 4;
-                      return;
-                  }
-                  boolean falling = !bot.onGround() && s.vy < 0;
-                  float damage = set.mode == 6 ? 10 : 7;
-                  if (falling) damage *= 1.5f;
-                  if (set.mode == 7 && falling && bot.fallDistance > 1.5) damage = 12 + (float) bot.fallDistance * 2;
-                  if (target.hurtServer(level, level.damageSources().mobAttack(bot), damage)) {
-                      bot.resetFallDistance();
-                      target.knockback(0.2 * skill, -dx / d, -dz / d);
-                      target.hurtMarked = true;
-                  }
+                  if (R.nextDouble() <= 0.45 + 0.53 * skill) bot.attack(target);
               }
 
               static ItemStack icon(Item item, String name, boolean selected, String info) {
@@ -326,7 +388,7 @@ jobs:
                       else if (slot == 22) s.monsters = !s.monsters;
                       else if (slot == 23) s.chat = !s.chat;
                       else if (slot == 24) bots(p).forEach(b -> b.setHealth(b.getMaxHealth()));
-                      else if (slot == 26) bots(p).forEach(Entity::discard);
+                      else if (slot == 26) bots(p).forEach(BotMod::remove);
                       fill(box, s);
                       sendAllDataToRemote();
                   }
