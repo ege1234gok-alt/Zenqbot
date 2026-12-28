@@ -239,7 +239,9 @@ jobs:
                   for (int i = 0; i < 36; i++) {
                       ItemStack stack = inv.getItem(i);
                       if (stack.isEmpty()) continue;
-                      EquipmentSlot slot = bot.getEquippableSlotForItem(stack);
+                      var equippable = stack.get(DataComponents.EQUIPPABLE);
+                      if (equippable == null) continue;
+                      EquipmentSlot slot = equippable.slot();
                       if (slot.getType() == EquipmentSlot.Type.HUMANOID_ARMOR && bot.getItemBySlot(slot).isEmpty()) {
                           bot.setItemSlot(slot, stack.copy());
                           inv.setItem(i, ItemStack.EMPTY);
