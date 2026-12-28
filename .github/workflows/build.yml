@@ -82,6 +82,13 @@ jobs:
           import net.minecraft.world.level.block.Blocks;
           import net.minecraft.world.phys.Vec3;
           import java.util.*;
+          import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
+          import net.minecraft.core.registries.Registries;
+          import net.minecraft.resources.ResourceKey;
+          import net.minecraft.world.item.alchemy.PotionContents;
+          import net.minecraft.world.item.alchemy.Potions;
+          import net.minecraft.world.item.enchantment.Enchantment;
+          import net.minecraft.world.item.enchantment.Enchantments;
           import com.mojang.authlib.GameProfile;
           import io.netty.channel.embedded.EmbeddedChannel;
           import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
@@ -95,14 +102,11 @@ jobs:
 
           public class BotMod implements ModInitializer {
               static final String[] TIERS = {"HT1","LT1","HT2","LT2","HT3","LT3","HT4","LT4","HT5","LT5"};
-              static final String[] MODES = {"vanilla","uhc","pot","nethpot","smp","sword","axe","mace"};
-              static final Item[] ICONS = {Items.END_CRYSTAL, Items.LAVA_BUCKET, Items.SPLASH_POTION, Items.NETHERITE_CHESTPLATE,
-                      Items.ENDER_PEARL, Items.DIAMOND_SWORD, Items.DIAMOND_AXE, Items.MACE};
               static final List<String> NAMES = List.of("Wemmbu","FlameFrags","Parrot","Dream","Technoblade","Grian","Notch");
               static final Random R = new Random();
 
-              static class Settings { int tier = 0, mode = 5; boolean follow = true, retaliate = true, monsters = false, chat = true; }
-              static class State { boolean fighting; int attack, heal, special, seen, totem; double vy; }
+              static class Settings { int tier = 0; boolean follow = true, retaliate = true, monsters = false, chat = true; }
+              static class State { boolean fighting; int attack, special, buff, pearl, totem, hurt; double vy; Vec3 kb; }
               static final Map<UUID, Settings> SETTINGS = new HashMap<>();
               static final Map<UUID, State> STATES = new HashMap<>();
               static final Map<BlockPos, Integer> WEBS = new HashMap<>();
@@ -130,16 +134,24 @@ jobs:
                           .then(Commands.literal("tier").then(Commands.argument("tier", StringArgumentType.word())
                               .suggests((c, b) -> SharedSuggestionProvider.suggest(TIERS, b))
                               .executes(c -> choose(c.getSource(), TIERS, StringArgumentType.getString(c, "tier"), true))))
-                          .then(Commands.literal("mode").then(Commands.argument("mod", StringArgumentType.word())
-                              .suggests((c, b) -> SharedSuggestionProvider.suggest(MODES, b))
-                              .executes(c -> choose(c.getSource(), MODES, StringArgumentType.getString(c, "mod"), false))))));
+                          .then(Commands.literal("kit").executes(c -> { openKits(c.getSource().getPlayerOrException()); return 1; }))));
+                  ServerLivingEntityEvents.AFTER_DAMAGE.register((entity, source, base, taken, blocked) -> {
+                      Entity attacker = source.getEntity();
+                      if (blocked || attacker == null || attacker == entity || !BOTS.containsKey(entity.getUUID())) return;
+                      double dx = entity.getX() - attacker.getX(), dz = entity.getZ() - attacker.getZ();
+                      double d = Math.max(0.01, Math.sqrt(dx * dx + dz * dz));
+                      double power = attacker instanceof LivingEntity living && living.isSprinting() ? 0.7 : 0.45;
+                      State s = STATES.computeIfAbsent(entity.getUUID(), k -> new State());
+                      s.kb = new Vec3(dx / d * power, 0.4, dz / d * power);
+                      s.hurt = 8;
+                  });
               }
 
               static int choose(CommandSourceStack source, String[] list, String value, boolean tier) throws CommandSyntaxException {
                   ServerPlayer p = source.getPlayerOrException();
                   for (int i = 0; i < list.length; i++) {
                       if (list[i].equalsIgnoreCase(value)) {
-                          if (tier) settings(p).tier = i; else settings(p).mode = i;
+                          settings(p).tier = i;
                           say(p, "Seçildi: " + list[i]);
                           return 1;
                       }
@@ -234,11 +246,49 @@ jobs:
                   return true;
               }
 
-              static void gear(ServerPlayer bot, int mode) {
+              static void hold(ServerPlayer bot, int i) {
+                  Inventory inv = bot.getInventory();
+                  if (i < 9) { inv.setSelectedSlot(i); return; }
+                  int hand = inv.getSelectedSlot();
+                  ItemStack old = inv.getItem(hand);
+                  inv.setItem(hand, inv.getItem(i));
+                  inv.setItem(i, old);
+              }
+
+              static boolean holdAny(ServerPlayer bot, Item... items) {
+                  for (Item item : items) {
+                      int i = find(bot, item);
+                      if (i >= 0) { hold(bot, i); return true; }
+                  }
+                  return false;
+              }
+
+              static boolean useHeld(ServerLevel level, ServerPlayer bot, float pitch) {
+                  bot.setXRot(pitch);
+                  boolean done = bot.gameMode.useItem(bot, level, bot.getMainHandItem(), InteractionHand.MAIN_HAND).consumesAction();
+                  bot.setXRot(0);
+                  return done;
+              }
+
+              static int potion(ServerPlayer bot, boolean lowHealth) {
+                  for (int i = 0; i < 36; i++) {
+                      ItemStack stack = bot.getInventory().getItem(i);
+                      if (!stack.is(Items.SPLASH_POTION)) continue;
+                      PotionContents contents = stack.get(DataComponents.POTION_CONTENTS);
+                      if (contents == null) continue;
+                      for (MobEffectInstance e : contents.getAllEffects()) {
+                          if (e.getEffect().equals(MobEffects.INSTANT_HEALTH)) { if (lowHealth) return i; }
+                          else if ((e.getEffect().equals(MobEffects.STRENGTH) || e.getEffect().equals(MobEffects.SPEED)
+                                  || e.getEffect().equals(MobEffects.FIRE_RESISTANCE)) && !bot.hasEffect(e.getEffect())) return i;
+                      }
+                  }
+                  return -1;
+              }
+
+              static void armor(ServerPlayer bot) {
                   Inventory inv = bot.getInventory();
                   for (int i = 0; i < 36; i++) {
                       ItemStack stack = inv.getItem(i);
-                      if (stack.isEmpty()) continue;
                       var equippable = stack.get(DataComponents.EQUIPPABLE);
                       if (equippable == null) continue;
                       EquipmentSlot slot = equippable.slot();
@@ -247,31 +297,19 @@ jobs:
                           inv.setItem(i, ItemStack.EMPTY);
                       }
                   }
-                  Item[] weapons = mode == 6 ? new Item[]{Items.NETHERITE_AXE, Items.DIAMOND_AXE, Items.IRON_AXE}
-                      : mode == 7 ? new Item[]{Items.MACE}
-                      : new Item[]{Items.NETHERITE_SWORD, Items.DIAMOND_SWORD, Items.IRON_SWORD, Items.STONE_SWORD};
-                  for (Item weapon : weapons) {
-                      int i = find(bot, weapon);
-                      if (i < 0) continue;
-                      int hand = inv.getSelectedSlot();
-                      if (i != hand) {
-                          ItemStack old = inv.getItem(hand);
-                          inv.setItem(hand, inv.getItem(i));
-                          inv.setItem(i, old);
+                  if (bot.getOffhandItem().isEmpty()) {
+                      int i = find(bot, Items.TOTEM_OF_UNDYING);
+                      if (i < 0) i = find(bot, Items.SHIELD);
+                      if (i >= 0) {
+                          bot.setItemSlot(EquipmentSlot.OFFHAND, inv.getItem(i).copy());
+                          inv.setItem(i, ItemStack.EMPTY);
                       }
-                      return;
                   }
               }
 
               static void think(ServerLevel level, ServerPlayer p, ServerPlayer bot, State s, Settings set) {
                   double skill = (9 - set.tier) / 9.0;
-                  gear(bot, set.mode);
-                  if (bot.getOffhandItem().isEmpty() && find(bot, Items.TOTEM_OF_UNDYING) >= 0 && ++s.totem > 40 - 35 * skill) {
-                      int i = find(bot, Items.TOTEM_OF_UNDYING);
-                      bot.setItemSlot(EquipmentSlot.OFFHAND, bot.getInventory().getItem(i).copy());
-                      bot.getInventory().setItem(i, ItemStack.EMPTY);
-                      s.totem = 0;
-                  }
+                  armor(bot);
                   if (set.retaliate && bot.getLastHurtByMob() == p && bot.tickCount - bot.getLastHurtByMobTimestamp() < 5) s.fighting = true;
                   if (!p.isAlive() || p.isCreative() || p.isSpectator()) s.fighting = false;
 
@@ -282,13 +320,13 @@ jobs:
                   }
                   LivingEntity goal = target != null ? target : p;
                   boolean walk = target != null || set.follow;
-                  if (walk && bot.distanceTo(p) > 32) { bot.teleportTo(p.getX(), p.getY(), p.getZ()); return; }
+                  if (walk && bot.distanceTo(p) > 40) { bot.teleportTo(p.getX(), p.getY(), p.getZ()); return; }
 
                   double dx = goal.getX() - bot.getX(), dz = goal.getZ() - bot.getZ();
                   double d = Math.max(0.01, Math.sqrt(dx * dx + dz * dz));
                   float yaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
                   bot.setYRot(yaw); bot.setYHeadRot(yaw); bot.setYBodyRot(yaw);
-                  s.attack--; s.heal--; s.special--;
+                  s.attack--; s.special--; s.buff--; s.pearl--; s.hurt--;
 
                   double forward = walk && d > (target == null ? 3 : 2.6) ? 0.17 + 0.12 * skill : 0;
                   double side = 0;
@@ -296,51 +334,157 @@ jobs:
                       side = ((bot.tickCount / (int) (30 - 20 * skill)) % 2 == 0 ? 1 : -1) * 0.16 * skill;
                       if (s.attack > 8 && R.nextDouble() < skill) forward = -0.15;
                   }
+                  if (bot.hasEffect(MobEffects.SPEED)) { forward *= 1.3; side *= 1.3; }
+                  if (bot.isUsingItem()) { forward *= 0.4; side *= 0.4; }
+                  if (s.hurt > 0) { forward = 0; side = 0; }
+
                   Vec3 push = bot.getDeltaMovement();
+                  double pushX = push.x, pushZ = push.z;
                   if (bot.onGround()) s.vy = -0.08; else s.vy = (s.vy - 0.08) * 0.98;
-                  if (push.y > 0.1) s.vy = push.y;
                   if (bot.onGround() && bot.horizontalCollision) s.vy = 0.42;
-                  if (target != null && bot.onGround() && d < 3.5 && s.attack <= 5 && R.nextDouble() < skill * 0.5) s.vy = 0.42;
-                  if (set.mode == 7 && target != null && bot.onGround() && d < 6 && s.special <= 0 && use(bot, Items.WIND_CHARGE)) {
+                  if (target != null && bot.onGround() && !bot.isUsingItem() && d < 3.5 && s.attack <= 5 && R.nextDouble() < skill * 0.5) s.vy = 0.42;
+                  if (target != null && bot.onGround() && !bot.isUsingItem() && d < 6 && s.special <= 0
+                          && find(bot, Items.MACE) >= 0 && use(bot, Items.WIND_CHARGE)) {
                       s.vy = 1.0; s.special = (int) (160 - 100 * skill);
                   }
+                  if (s.kb != null) { pushX = s.kb.x; pushZ = s.kb.z; s.vy = s.kb.y; s.kb = null; }
                   double oldX = bot.getX(), oldY = bot.getY(), oldZ = bot.getZ();
-                  bot.move(MoverType.SELF, new Vec3(dx / d * forward - dz / d * side + push.x, s.vy, dz / d * forward + dx / d * side + push.z));
-                  bot.setDeltaMovement(push.x * 0.6, 0, push.z * 0.6);
+                  bot.move(MoverType.SELF, new Vec3(dx / d * forward - dz / d * side + pushX, s.vy, dz / d * forward + dx / d * side + pushZ));
+                  bot.setDeltaMovement(pushX * 0.6, 0, pushZ * 0.6);
                   bot.doCheckFallDamage(bot.getX() - oldX, bot.getY() - oldY, bot.getZ() - oldZ, bot.onGround());
                   level.getChunkSource().move(bot);
 
-                  if (target == null) return;
+                  if (bot.isUsingItem()) return;
+                  boolean low = bot.getHealth() < 8 + 8 * skill;
 
-                  if (s.heal <= 0 && bot.getHealth() < 6 + 8 * skill) {
-                      if (use(bot, Items.SPLASH_POTION)) {
-                          bot.heal(8);
-                          s.heal = (int) (100 - 70 * skill);
-                      } else if (use(bot, Items.GOLDEN_APPLE)) {
-                          bot.addEffect(new MobEffectInstance(MobEffects.REGENERATION, 100, 1));
-                          bot.addEffect(new MobEffectInstance(MobEffects.ABSORPTION, 2400, 0));
-                          s.heal = (int) (200 - 100 * skill);
+                  if (bot.getOffhandItem().is(Items.SHIELD) && find(bot, Items.TOTEM_OF_UNDYING) >= 0 && bot.getHealth() < 4 + 6 * skill) {
+                      int i = find(bot, Items.TOTEM_OF_UNDYING);
+                      ItemStack shield = bot.getOffhandItem().copy();
+                      bot.setItemSlot(EquipmentSlot.OFFHAND, bot.getInventory().getItem(i).copy());
+                      bot.getInventory().setItem(i, shield);
+                  }
+                  if (s.buff <= 0) {
+                      int i = potion(bot, low);
+                      if (i >= 0) {
+                          hold(bot, i);
+                          useHeld(level, bot, 90);
+                          s.buff = (int) (30 - 20 * skill);
+                          return;
                       }
                   }
-                  if (set.mode == 1 && s.special <= 0 && d < 4) {
+                  boolean eat = (low || bot.getFoodData().getFoodLevel() < 14 || (target != null && !bot.hasEffect(MobEffects.ABSORPTION)))
+                          && (holdAny(bot, Items.GOLDEN_APPLE, Items.ENCHANTED_GOLDEN_APPLE)
+                              || (bot.getFoodData().needsFood() && holdAny(bot, Items.GOLDEN_CARROT, Items.COOKED_BEEF, Items.BREAD)));
+                  if (eat) {
+                      bot.startUsingItem(InteractionHand.MAIN_HAND);
+                      return;
+                  }
+                  boolean worn = false;
+                  for (EquipmentSlot slot : new EquipmentSlot[]{EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET}) {
+                      ItemStack piece = bot.getItemBySlot(slot);
+                      if (piece.isDamageableItem() && piece.getDamageValue() > piece.getMaxDamage() / 2) worn = true;
+                  }
+                  if (worn && s.buff <= 0 && holdAny(bot, Items.EXPERIENCE_BOTTLE)) {
+                      useHeld(level, bot, 90);
+                      s.buff = 5;
+                      return;
+                  }
+                  if (walk && d > 14 && s.pearl <= 0 && holdAny(bot, Items.ENDER_PEARL)) {
+                      useHeld(level, bot, -15);
+                      s.pearl = (int) (120 - 60 * skill);
+                      return;
+                  }
+
+                  if (target != null && s.special <= 0 && d < 4) {
                       BlockPos pos = target.blockPosition();
                       if (level.getBlockState(pos).isAir() && use(bot, Items.COBWEB)) {
                           level.setBlockAndUpdate(pos, Blocks.COBWEB.defaultBlockState());
                           WEBS.put(pos, 60); WEB_LEVELS.put(pos, level);
+                          s.special = (int) (200 - 120 * skill);
+                      } else if (use(bot, Items.END_CRYSTAL)) {
+                          level.sendParticles(ParticleTypes.EXPLOSION, target.getX(), target.getY(), target.getZ(), 1, 0, 0, 0, 0);
+                          target.hurtServer(level, level.damageSources().explosion(bot, bot), (float) (6 + 8 * skill));
+                          s.special = (int) (80 - 55 * skill);
                       }
-                      s.special = (int) (200 - 120 * skill);
-                  }
-                  if (set.mode == 0 && s.special <= 0 && d < 5 && use(bot, Items.END_CRYSTAL)) {
-                      level.sendParticles(ParticleTypes.EXPLOSION, target.getX(), target.getY(), target.getZ(), 1, 0, 0, 0, 0);
-                      target.hurtServer(level, level.damageSources().explosion(bot, bot), (float) (6 + 8 * skill));
-                      s.special = (int) (80 - 55 * skill);
                   }
 
-                  if (s.attack > 0 || bot.distanceTo(target) > 2.6 + 0.4 * skill || !bot.hasLineOfSight(target)) return;
-                  if (bot.getAttackStrengthScale(0.5f) < 0.3 + 0.65 * skill) return;
+                  boolean smash = !bot.onGround() && s.vy < 0 && bot.fallDistance > 1.5;
+                  boolean blocking = target != null && target.isBlocking();
+                  if (!(smash && holdAny(bot, Items.MACE))
+                          && !(blocking && holdAny(bot, Items.NETHERITE_AXE, Items.DIAMOND_AXE, Items.IRON_AXE))) {
+                      holdAny(bot, Items.NETHERITE_SWORD, Items.DIAMOND_SWORD, Items.IRON_SWORD, Items.STONE_SWORD,
+                              Items.NETHERITE_AXE, Items.DIAMOND_AXE, Items.MACE);
+                  }
+                  if (target == null || s.attack > 0 || bot.distanceTo(target) > 2.6 + 0.4 * skill || !bot.hasLineOfSight(target)) return;
+                  if (!smash && bot.getAttackStrengthScale(0.5f) < 0.3 + 0.65 * skill) return;
                   s.attack = 2 + (int) ((1 - skill) * 12);
                   bot.swing(InteractionHand.MAIN_HAND, true);
                   if (R.nextDouble() <= 0.45 + 0.53 * skill) bot.attack(target);
+              }
+
+              static ItemStack item(ServerLevel level, Item type, int count, Object... enchants) {
+                  ItemStack stack = new ItemStack(type, count);
+                  var registry = level.registryAccess().lookupOrThrow(Registries.ENCHANTMENT);
+                  for (int i = 0; i < enchants.length; i += 2) {
+                      @SuppressWarnings("unchecked")
+                      ResourceKey<Enchantment> key = (ResourceKey<Enchantment>) enchants[i];
+                      stack.enchant(registry.getOrThrow(key), (Integer) enchants[i + 1]);
+                  }
+                  return stack;
+              }
+
+              static void giveKit(ServerPlayer bot) {
+                  ServerLevel level = (ServerLevel) bot.level();
+                  Inventory inv = bot.getInventory();
+                  inv.clearContent();
+                  Item[] armor = {Items.NETHERITE_HELMET, Items.NETHERITE_CHESTPLATE, Items.NETHERITE_LEGGINGS, Items.NETHERITE_BOOTS};
+                  EquipmentSlot[] slots = {EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET};
+                  for (int i = 0; i < 4; i++) bot.setItemSlot(slots[i], item(level, armor[i], 1,
+                      Enchantments.PROTECTION, 4, Enchantments.UNBREAKING, 3, Enchantments.MENDING, 1));
+                  bot.setItemSlot(EquipmentSlot.OFFHAND, item(level, Items.SHIELD, 1, Enchantments.UNBREAKING, 3, Enchantments.MENDING, 1));
+                  for (int i : new int[]{0, 27}) inv.setItem(i, item(level, Items.NETHERITE_SWORD, 1, Enchantments.SHARPNESS, 5, Enchantments.UNBREAKING, 3));
+                  inv.setItem(1, item(level, Items.NETHERITE_AXE, 1, Enchantments.SHARPNESS, 5, Enchantments.UNBREAKING, 3));
+                  for (int i : new int[]{19, 28}) inv.setItem(i, item(level, Items.MACE, 1, Enchantments.DENSITY, 5, Enchantments.UNBREAKING, 3));
+                  inv.setItem(2, new ItemStack(Items.GOLDEN_APPLE, 64));
+                  for (int i : new int[]{3, 30}) inv.setItem(i, new ItemStack(Items.COBWEB, 64));
+                  for (int i : new int[]{4, 22, 31}) inv.setItem(i, new ItemStack(Items.ENDER_PEARL, 16));
+                  inv.setItem(7, new ItemStack(Items.WIND_CHARGE, 64));
+                  inv.setItem(8, new ItemStack(Items.WATER_BUCKET));
+                  inv.setItem(9, new ItemStack(Items.OAK_LOG, 64));
+                  inv.setItem(10, new ItemStack(Items.EXPERIENCE_BOTTLE, 64));
+                  inv.setItem(11, new ItemStack(Items.EXPERIENCE_BOTTLE, 64));
+                  inv.setItem(12, new ItemStack(Items.ELYTRA));
+                  inv.setItem(13, new ItemStack(Items.GOAT_HORN));
+                  inv.setItem(18, new ItemStack(Items.TOTEM_OF_UNDYING));
+                  inv.setItem(20, new ItemStack(Items.ENCHANTED_GOLDEN_APPLE, 16));
+                  inv.setItem(21, new ItemStack(Items.FIREWORK_ROCKET, 64));
+                  inv.setItem(29, new ItemStack(Items.GOLDEN_CARROT, 64));
+                  for (int i : new int[]{5, 14, 23, 32, 33}) inv.setItem(i, PotionContents.createItemStack(Items.SPLASH_POTION, Potions.STRONG_STRENGTH));
+                  for (int i : new int[]{6, 15, 16, 24, 25, 34}) inv.setItem(i, PotionContents.createItemStack(Items.SPLASH_POTION, Potions.STRONG_SWIFTNESS));
+                  for (int i : new int[]{17, 26, 35}) inv.setItem(i, PotionContents.createItemStack(Items.SPLASH_POTION, Potions.LONG_FIRE_RESISTANCE));
+                  inv.setSelectedSlot(0);
+              }
+
+              static void openKits(ServerPlayer p) {
+                  SimpleContainer box = new SimpleContainer(9);
+                  box.setItem(4, icon(Items.NETHERITE_SWORD, "Netherite Warlord", true, "Tıkla: botlarına verilir"));
+                  p.openMenu(new SimpleMenuProvider((id, inv, pl) -> new KitMenu(id, inv, box), Component.literal("Bot Kitleri")));
+              }
+
+              static class KitMenu extends ChestMenu {
+                  KitMenu(int id, Inventory inv, SimpleContainer box) { super(MenuType.GENERIC_9x1, id, inv, box, 1); }
+                  @Override
+                  public ItemStack quickMoveStack(Player player, int slot) { return ItemStack.EMPTY; }
+                  @Override
+                  public void clicked(int slot, int button, ClickType type, Player player) {
+                      ServerPlayer p = (ServerPlayer) player;
+                      if (slot == 4) {
+                          List<ServerPlayer> list = bots(p);
+                          list.forEach(BotMod::giveKit);
+                          say(p, list.isEmpty() ? "Önce /bot spawn yaz" : "Netherite Warlord kiti verildi");
+                      }
+                      sendAllDataToRemote();
+                  }
               }
 
               static ItemStack icon(Item item, String name, boolean selected, String info) {
@@ -352,7 +496,6 @@ jobs:
               }
 
               static void fill(SimpleContainer box, Settings s) {
-                  for (int i = 0; i < 8; i++) box.setItem(i, icon(ICONS[i], "Mod: " + MODES[i], s.mode == i, "Oyun modunu seç"));
                   for (int i = 0; i < 10; i++) box.setItem(9 + i, icon(i < 2 ? Items.NETHER_STAR : i < 6 ? Items.GOLD_INGOT : Items.IRON_INGOT,
                       TIERS[i], s.tier == i, i == 0 ? "En güçlü" : i == 9 ? "En kolay" : "Zorluk seç"));
                   box.setItem(20, icon(Items.LEAD, "Takip: " + onOff(s.follow), s.follow, "Bot seni takip eder"));
@@ -383,8 +526,7 @@ jobs:
                   public void clicked(int slot, int button, ClickType type, Player player) {
                       ServerPlayer p = (ServerPlayer) player;
                       Settings s = settings(p);
-                      if (slot >= 0 && slot < 8) s.mode = slot;
-                      else if (slot >= 9 && slot < 19) s.tier = slot - 9;
+                      if (slot >= 9 && slot < 19) s.tier = slot - 9;
                       else if (slot == 20) s.follow = !s.follow;
                       else if (slot == 21) { s.retaliate = !s.retaliate; bots(p).forEach(b -> STATES.remove(b.getUUID())); }
                       else if (slot == 22) s.monsters = !s.monsters;
