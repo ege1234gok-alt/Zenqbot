@@ -119,8 +119,8 @@ jobs:
               static final List<String> NAMES = List.of("xKaan_PvP","Poyraz07","MertTheWolf","NoobSlayer42","KralArda","EfePlayz34","Golge_Avcisi","BuzKirici","Yigit_TR","CraftyDeniz","LavKovasi","ElmasKafa","Kerem1907","SessizOkcu","CrystalBora","RuzgarGibi","PixelEmir","TotemsizAli","GapYiyen","BaltaUstasi","Atlas_MC","KaraKartal61","MaceBaba","Tunahan55","AgOrucu","InciAtan","Berk_2011","VoidYigit","SwordCan","NetherKasif","ShadowMete","Doruk06","HizliTavuk","UykucuPanda","CreeperKacan","OdunKiran","Alp_Eren16","FrostKuzey","Zehirli_Ok","DemirYumruk");
               static final Random R = new Random();
 
-              static class Settings { int tier = 0; boolean follow = true, retaliate = true, monsters = false, chat = true; }
-              static class State { boolean fighting; int attack, special, buff, pearl, totem, hurt, web, launch, mace; double vy; Vec3 kb; }
+              static class Settings { int tier = 0; boolean follow = true, retaliate = true, monsters = false, chat = true, stap = true; }
+              static class State { boolean fighting; int attack, special, buff, pearl, totem, hurt, web, launch, mace, stap, strafe, dir = 1, fly; BlockPos pillar; double vy; Vec3 kb; }
               static final Map<UUID, Settings> SETTINGS = new HashMap<>();
               static final Map<UUID, State> STATES = new HashMap<>();
               static final Map<BlockPos, Integer> WEBS = new HashMap<>();
@@ -366,20 +366,59 @@ jobs:
                   double forward = walk && d > (target == null ? 3 : 2.6) ? 0.17 + 0.12 * skill : 0;
                   double side = 0;
                   if (target != null && d < 5) {
-                      side = ((bot.tickCount / (int) (30 - 20 * skill)) % 2 == 0 ? 1 : -1) * 0.16 * skill;
-                      if (s.attack > 8 && R.nextDouble() < skill) forward = -0.15;
+                      if (--s.strafe <= 0) {
+                          s.strafe = 12 + R.nextInt(18);
+                          s.dir = -s.dir;
+                      }
+                      side = s.dir * 0.06 * skill;
                   }
+                  if (s.stap > 0) { s.stap--; forward = -0.18; }
                   if (bot.hasEffect(MobEffects.SPEED)) { forward *= 1.3; side *= 1.3; }
                   if (bot.isUsingItem()) { forward *= 0.4; side *= 0.4; }
                   if (s.hurt > 0) { forward = 0; side = 0; }
 
+                  boolean ground = !level.noCollision(bot, bot.getBoundingBox().move(0, -0.1, 0));
                   Vec3 push = bot.getDeltaMovement();
                   double pushX = push.x, pushZ = push.z;
-                  if (bot.onGround()) s.vy = -0.08; else s.vy = (s.vy - 0.08) * 0.98;
-                  if (bot.onGround() && bot.horizontalCollision) s.vy = 0.42;
-                  if (target != null && bot.onGround() && !bot.isUsingItem() && d < 3.5 && s.attack <= 5 && R.nextDouble() < skill * 0.5) s.vy = 0.42;
+                  if (ground && s.vy <= 0) s.vy = -0.08; else s.vy = (s.vy - 0.08) * 0.98;
+                  int height = walk && d > 1.5 && s.stap == 0 ? obstacle(level, bot, dx / d, dz / d) : 0;
+                  if (height > 0 && ground && !bot.isUsingItem()) {
+                      if (height == 1) s.vy = 0.42;
+                      else if (height <= 3 && find(bot, Items.OAK_LOG) >= 0) { s.vy = 0.42; s.pillar = bot.blockPosition(); }
+                      else if (height <= 6 && s.launch == 0 && holdAny(bot, Items.WIND_CHARGE)) { useHeld(level, bot, 90); s.launch = 2; }
+                      else if (s.fly == 0 && find(bot, Items.ELYTRA) >= 0 && use(bot, Items.FIREWORK_ROCKET)) {
+                          swapChest(bot, find(bot, Items.ELYTRA));
+                          s.vy = 0.6;
+                          s.fly = 60;
+                      }
+                  }
+                  if (s.pillar != null) {
+                      forward = 0;
+                      side = 0;
+                      if (bot.getY() >= s.pillar.getY() + 1) {
+                          if (level.getBlockState(s.pillar).isAir() && use(bot, Items.OAK_LOG)) {
+                              level.setBlockAndUpdate(s.pillar, Blocks.OAK_LOG.defaultBlockState());
+                              bot.swing(InteractionHand.MAIN_HAND, true);
+                          }
+                          s.pillar = null;
+                      } else if (ground && s.vy < 0) s.pillar = null;
+                  }
+                  boolean gliding = bot.getItemBySlot(EquipmentSlot.CHEST).is(Items.ELYTRA);
+                  if (gliding) {
+                      if (s.fly > 0) {
+                          s.fly--;
+                          s.vy = s.fly > 50 - height * 2 ? 0.5 : -0.05;
+                          forward = height > 0 ? 0.05 : 0.35;
+                          if (!bot.isFallFlying()) bot.startFallFlying();
+                      } else if (ground) {
+                          int chest = find(bot, Items.NETHERITE_CHESTPLATE);
+                          if (chest < 0) chest = find(bot, Items.DIAMOND_CHESTPLATE);
+                          if (chest >= 0) swapChest(bot, chest);
+                      } else s.vy = Math.max(s.vy, -0.3);
+                  }
+                  if (target != null && ground && !bot.isUsingItem() && d < 3.5 && s.attack <= 5 && R.nextDouble() < skill * 0.5) s.vy = 0.42;
                   if (s.launch > 0 && --s.launch == 0) s.vy = 1.15;
-              if (target != null && bot.onGround() && !bot.isUsingItem() && d < 6 && s.mace <= 0 && s.web <= 0
+              if (target != null && ground && !bot.isUsingItem() && d < 6 && s.mace <= 0 && s.web <= 0
                       && find(bot, Items.MACE) >= 0 && holdAny(bot, Items.WIND_CHARGE)) {
                   useHeld(level, bot, 90);
                   s.launch = 2; s.mace = (int) (160 - 100 * skill);
@@ -388,7 +427,7 @@ jobs:
                   double oldX = bot.getX(), oldY = bot.getY(), oldZ = bot.getZ();
                   bot.move(MoverType.SELF, new Vec3(dx / d * forward - dz / d * side + pushX, s.vy, dz / d * forward + dx / d * side + pushZ));
                   bot.setDeltaMovement(pushX * 0.6, 0, pushZ * 0.6);
-                  bot.doCheckFallDamage(bot.getX() - oldX, bot.getY() - oldY, bot.getZ() - oldZ, bot.onGround());
+                  bot.doCheckFallDamage(bot.getX() - oldX, bot.getY() - oldY, bot.getZ() - oldZ, ground);
                   level.getChunkSource().move(bot);
 
                   if (bot.isUsingItem()) return;
@@ -436,7 +475,7 @@ jobs:
                   if (--s.web == 0 && target != null) placeWeb(level, bot, target);
                   return;
               }
-              if (target != null && s.special <= 0 && d < 3.5 && bot.onGround() && target.onGround()
+              if (target != null && s.special <= 0 && d < 3.5 && ground && target.onGround()
                       && level.getBlockState(target.blockPosition()).isAir() && holdAny(bot, Items.COBWEB)) {
                   s.web = 1 + (int) ((1 - skill) * 8);
                   s.special = (int) (200 - 120 * skill);
@@ -450,7 +489,7 @@ jobs:
                       }
                   }
 
-                  boolean smash = !bot.onGround() && s.vy < 0 && bot.fallDistance > 1.5;
+                  boolean smash = !ground && s.vy < 0 && bot.fallDistance > 1.5;
                   boolean blocking = target != null && target.isBlocking();
                   if (!(smash && holdAny(bot, Items.MACE))
                           && !(blocking && holdAny(bot, Items.NETHERITE_AXE, Items.DIAMOND_AXE, Items.IRON_AXE))) {
@@ -461,7 +500,31 @@ jobs:
                   if (!smash && bot.getAttackStrengthScale(0.5f) < 0.3 + 0.65 * skill) return;
                   s.attack = 2 + (int) ((1 - skill) * 12);
                   bot.swing(InteractionHand.MAIN_HAND, true);
-                  if (R.nextDouble() <= 0.45 + 0.53 * skill) bot.attack(target);
+                  if (R.nextDouble() <= 0.45 + 0.53 * skill) {
+                      bot.setSprinting(true);
+                      bot.attack(target);
+                      if (set.stap && R.nextDouble() < 0.03 + 0.87 * skill) s.stap = 4;
+                  }
+              }
+
+              static boolean solid(ServerLevel level, BlockPos pos) {
+                  return !level.getBlockState(pos).getCollisionShape(level, pos).isEmpty();
+              }
+
+              static int obstacle(ServerLevel level, ServerPlayer bot, double x, double z) {
+                  BlockPos front = BlockPos.containing(bot.getX() + x * 0.8, bot.getY() + 0.1, bot.getZ() + z * 0.8);
+                  int height = 0;
+                  for (int i = 0; i < 20; i++) {
+                      if (solid(level, front.above(i))) height = i + 1;
+                      else if (!solid(level, front.above(i + 1))) break;
+                  }
+                  return height;
+              }
+
+              static void swapChest(ServerPlayer bot, int slot) {
+                  ItemStack old = bot.getItemBySlot(EquipmentSlot.CHEST).copy();
+                  bot.setItemSlot(EquipmentSlot.CHEST, bot.getInventory().getItem(slot).copy());
+                  bot.getInventory().setItem(slot, old);
               }
 
               static void placeWeb(ServerLevel level, ServerPlayer bot, LivingEntity target) {
@@ -515,9 +578,13 @@ jobs:
                   .add(banners.getOrThrow(BannerPatterns.TRIANGLE_BOTTOM), DyeColor.CYAN)
                   .add(banners.getOrThrow(BannerPatterns.TRIANGLES_BOTTOM), DyeColor.LIGHT_BLUE)
                   .build());
-              for (int i : new int[]{0, 27}) inv.setItem(i, item(level, Items.NETHERITE_SWORD, 1, Enchantments.SHARPNESS, 5, Enchantments.UNBREAKING, 3));
+              inv.setItem(0, item(level, Items.NETHERITE_SWORD, 1, Enchantments.SHARPNESS, 5, Enchantments.FIRE_ASPECT, 2, Enchantments.UNBREAKING, 3, Enchantments.MENDING, 1));
+              inv.setItem(27, item(level, Items.NETHERITE_SWORD, 1, Enchantments.SHARPNESS, 5, Enchantments.FIRE_ASPECT, 2, Enchantments.UNBREAKING, 3, Enchantments.MENDING, 1, Enchantments.SWEEPING_EDGE, 1));
                   inv.setItem(1, item(level, Items.NETHERITE_AXE, 1, Enchantments.SHARPNESS, 5, Enchantments.UNBREAKING, 3));
-                  for (int i : new int[]{19, 28}) inv.setItem(i, item(level, Items.MACE, 1, Enchantments.DENSITY, 5, Enchantments.UNBREAKING, 3));
+                  inv.setItem(19, item(level, Items.MACE, 1, Enchantments.DENSITY, 5, Enchantments.WIND_BURST, 3,
+                  Enchantments.MENDING, 1, Enchantments.UNBREAKING, 3));
+              inv.setItem(28, item(level, Items.MACE, 1, Enchantments.BREACH, 4, Enchantments.WIND_BURST, 3,
+                  Enchantments.MENDING, 1, Enchantments.UNBREAKING, 3));
                   inv.setItem(2, new ItemStack(Items.GOLDEN_APPLE, 64));
                   for (int i : new int[]{3, 30}) inv.setItem(i, new ItemStack(Items.COBWEB, 64));
                   for (int i : new int[]{4, 22, 31}) inv.setItem(i, new ItemStack(Items.ENDER_PEARL, 16));
@@ -526,11 +593,13 @@ jobs:
                   inv.setItem(9, new ItemStack(Items.OAK_LOG, 64));
                   inv.setItem(10, new ItemStack(Items.EXPERIENCE_BOTTLE, 64));
                   inv.setItem(11, new ItemStack(Items.EXPERIENCE_BOTTLE, 64));
-                  inv.setItem(12, new ItemStack(Items.ELYTRA));
+                  inv.setItem(12, item(level, Items.ELYTRA, 1, Enchantments.UNBREAKING, 3, Enchantments.MENDING, 1));
                   inv.setItem(13, new ItemStack(Items.GOAT_HORN));
                   inv.setItem(18, new ItemStack(Items.TOTEM_OF_UNDYING));
                   inv.setItem(20, new ItemStack(Items.ENCHANTED_GOLDEN_APPLE, 16));
-                  inv.setItem(21, new ItemStack(Items.FIREWORK_ROCKET, 64));
+                  ItemStack rockets = new ItemStack(Items.FIREWORK_ROCKET, 64);
+              rockets.set(DataComponents.FIREWORKS, new net.minecraft.world.item.component.Fireworks(3, List.of()));
+              inv.setItem(21, rockets);
                   inv.setItem(29, new ItemStack(Items.GOLDEN_CARROT, 64));
                   for (int i : new int[]{5, 14, 23, 32, 33}) inv.setItem(i, PotionContents.createItemStack(Items.SPLASH_POTION, Potions.STRONG_STRENGTH));
                   for (int i : new int[]{6, 15, 16, 24, 25, 34}) inv.setItem(i, PotionContents.createItemStack(Items.SPLASH_POTION, Potions.STRONG_SWIFTNESS));
@@ -692,7 +761,8 @@ jobs:
                   box.setItem(22, icon(Items.ZOMBIE_HEAD, "Canavar avı: " + onOff(s.monsters), s.monsters, "Canavarlara saldırır"));
                   box.setItem(23, icon(Items.WRITABLE_BOOK, "Sohbet: " + onOff(s.chat), s.chat, "Chatte cevap verir"));
                   box.setItem(24, icon(Items.GOLDEN_APPLE, "Botları iyileştir", false, "Canlarını doldurur"));
-                  box.setItem(26, icon(Items.BARRIER, "Botları sil", false, "Tüm botlarını kaldırır"));
+                  box.setItem(25, icon(Items.FEATHER, "S-tap: " + onOff(s.stap), s.stap, "Bot vuruştan sonra geri çekilir"));
+              box.setItem(26, icon(Items.BARRIER, "Botları sil", false, "Tüm botlarını kaldırır"));
               }
 
               static String onOff(boolean b) { return b ? "Açık" : "Kapalı"; }
@@ -721,7 +791,8 @@ jobs:
                       else if (slot == 22) s.monsters = !s.monsters;
                       else if (slot == 23) s.chat = !s.chat;
                       else if (slot == 24) bots(p).forEach(b -> b.setHealth(b.getMaxHealth()));
-                      else if (slot == 26) bots(p).forEach(BotMod::remove);
+                      else if (slot == 25) s.stap = !s.stap;
+                  else if (slot == 26) bots(p).forEach(BotMod::remove);
                       fill(box, s);
                       sendAllDataToRemote();
                   }
