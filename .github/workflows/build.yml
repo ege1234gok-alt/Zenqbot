@@ -82,6 +82,20 @@ jobs:
           import net.minecraft.world.level.block.Blocks;
           import net.minecraft.world.phys.Vec3;
           import java.util.*;
+          import java.io.IOException;
+          import java.nio.file.Path;
+          import com.mojang.serialization.Codec;
+          import net.minecraft.nbt.CompoundTag;
+          import net.minecraft.nbt.NbtIo;
+          import net.minecraft.nbt.NbtOps;
+          import net.minecraft.world.level.storage.LevelResource;
+          import net.minecraft.core.Direction;
+          import net.minecraft.world.phys.BlockHitResult;
+          import net.minecraft.world.item.equipment.trim.ArmorTrim;
+          import net.minecraft.world.item.equipment.trim.TrimMaterials;
+          import net.minecraft.world.item.equipment.trim.TrimPatterns;
+          import net.minecraft.world.level.block.entity.BannerPatternLayers;
+          import net.minecraft.world.level.block.entity.BannerPatterns;
           import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
           import net.minecraft.core.registries.Registries;
           import net.minecraft.resources.ResourceKey;
@@ -102,11 +116,11 @@ jobs:
 
           public class BotMod implements ModInitializer {
               static final String[] TIERS = {"HT1","LT1","HT2","LT2","HT3","LT3","HT4","LT4","HT5","LT5"};
-              static final List<String> NAMES = List.of("Wemmbu","FlameFrags","Parrot","Dream","Technoblade","Grian","Notch");
+              static final List<String> NAMES = List.of("xKaan_PvP","Poyraz07","MertTheWolf","NoobSlayer42","KralArda","EfePlayz34","Golge_Avcisi","BuzKirici","Yigit_TR","CraftyDeniz","LavKovasi","ElmasKafa","Kerem1907","SessizOkcu","CrystalBora","RuzgarGibi","PixelEmir","TotemsizAli","GapYiyen","BaltaUstasi","Atlas_MC","KaraKartal61","MaceBaba","Tunahan55","AgOrucu","InciAtan","Berk_2011","VoidYigit","SwordCan","NetherKasif","ShadowMete","Doruk06","HizliTavuk","UykucuPanda","CreeperKacan","OdunKiran","Alp_Eren16","FrostKuzey","Zehirli_Ok","DemirYumruk");
               static final Random R = new Random();
 
               static class Settings { int tier = 0; boolean follow = true, retaliate = true, monsters = false, chat = true; }
-              static class State { boolean fighting; int attack, special, buff, pearl, totem, hurt; double vy; Vec3 kb; }
+              static class State { boolean fighting; int attack, special, buff, pearl, totem, hurt, web, launch, mace; double vy; Vec3 kb; }
               static final Map<UUID, Settings> SETTINGS = new HashMap<>();
               static final Map<UUID, State> STATES = new HashMap<>();
               static final Map<BlockPos, Integer> WEBS = new HashMap<>();
@@ -134,7 +148,24 @@ jobs:
                           .then(Commands.literal("tier").then(Commands.argument("tier", StringArgumentType.word())
                               .suggests((c, b) -> SharedSuggestionProvider.suggest(TIERS, b))
                               .executes(c -> choose(c.getSource(), TIERS, StringArgumentType.getString(c, "tier"), true))))
-                          .then(Commands.literal("kit").executes(c -> { openKits(c.getSource().getPlayerOrException()); return 1; }))));
+                          .then(Commands.literal("kit").executes(c -> { openKits(c.getSource().getPlayerOrException()); return 1; }))
+                  .then(Commands.literal("givekit").then(Commands.argument("oyuncu", StringArgumentType.word())
+                      .suggests((c, b) -> SharedSuggestionProvider.suggest(c.getSource().getOnlinePlayerNames(), b))
+                      .executes(c -> {
+                          ServerPlayer p = c.getSource().getPlayerOrException();
+                          ServerPlayer other = p.level().getServer().getPlayerList()
+                              .getPlayerByName(StringArgumentType.getString(c, "oyuncu"));
+                          if (other == null) { say(p, "Oyuncu bulunamadı"); return 0; }
+                          giveKit(other);
+                          say(p, "Kit verildi: " + other.getName().getString());
+                          return 1;
+                      })))
+                  .then(Commands.literal("givekitall").executes(c -> {
+                      List<ServerPlayer> all = new ArrayList<>(c.getSource().getServer().getPlayerList().getPlayers());
+                      all.forEach(BotMod::giveKit);
+                      c.getSource().sendSuccess(() -> Component.literal("Kit herkese verildi"), false);
+                      return all.size();
+                  }))));
                   ServerLivingEntityEvents.AFTER_DAMAGE.register((entity, source, base, taken, blocked) -> {
                       Entity attacker = source.getEntity();
                       if (blocked || attacker == null || attacker == entity || !BOTS.containsKey(entity.getUUID())) return;
@@ -199,6 +230,10 @@ jobs:
               }
 
               static void chat(ServerPlayer p, String text) {
+                  if (NAMING.remove(p.getUUID())) {
+                      saveKit(p, text.trim());
+                      return;
+                  }
                   if (!settings(p).chat) return;
                   String m = text.toLowerCase(Locale.forLanguageTag("tr"));
                   for (ServerPlayer bot : bots(p)) {
@@ -320,13 +355,13 @@ jobs:
                   }
                   LivingEntity goal = target != null ? target : p;
                   boolean walk = target != null || set.follow;
-                  if (walk && bot.distanceTo(p) > 40) { bot.teleportTo(p.getX(), p.getY(), p.getZ()); return; }
+                  if (target == null && walk && bot.distanceTo(p) > 40) { bot.teleportTo(p.getX(), p.getY(), p.getZ()); return; }
 
                   double dx = goal.getX() - bot.getX(), dz = goal.getZ() - bot.getZ();
                   double d = Math.max(0.01, Math.sqrt(dx * dx + dz * dz));
                   float yaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
                   bot.setYRot(yaw); bot.setYHeadRot(yaw); bot.setYBodyRot(yaw);
-                  s.attack--; s.special--; s.buff--; s.pearl--; s.hurt--;
+                  s.attack--; s.mace--; s.special--; s.buff--; s.pearl--; s.hurt--;
 
                   double forward = walk && d > (target == null ? 3 : 2.6) ? 0.17 + 0.12 * skill : 0;
                   double side = 0;
@@ -343,11 +378,13 @@ jobs:
                   if (bot.onGround()) s.vy = -0.08; else s.vy = (s.vy - 0.08) * 0.98;
                   if (bot.onGround() && bot.horizontalCollision) s.vy = 0.42;
                   if (target != null && bot.onGround() && !bot.isUsingItem() && d < 3.5 && s.attack <= 5 && R.nextDouble() < skill * 0.5) s.vy = 0.42;
-                  if (target != null && bot.onGround() && !bot.isUsingItem() && d < 6 && s.special <= 0
-                          && find(bot, Items.MACE) >= 0 && use(bot, Items.WIND_CHARGE)) {
-                      s.vy = 1.0; s.special = (int) (160 - 100 * skill);
-                  }
-                  if (s.kb != null) { pushX = s.kb.x; pushZ = s.kb.z; s.vy = s.kb.y; s.kb = null; }
+                  if (s.launch > 0 && --s.launch == 0) s.vy = 1.15;
+              if (target != null && bot.onGround() && !bot.isUsingItem() && d < 6 && s.mace <= 0 && s.web <= 0
+                      && find(bot, Items.MACE) >= 0 && holdAny(bot, Items.WIND_CHARGE)) {
+                  useHeld(level, bot, 90);
+                  s.launch = 2; s.mace = (int) (160 - 100 * skill);
+              }
+              if (s.kb != null) { pushX = s.kb.x; pushZ = s.kb.z; s.vy = s.kb.y; s.kb = null; }
                   double oldX = bot.getX(), oldY = bot.getY(), oldZ = bot.getZ();
                   bot.move(MoverType.SELF, new Vec3(dx / d * forward - dz / d * side + pushX, s.vy, dz / d * forward + dx / d * side + pushZ));
                   bot.setDeltaMovement(pushX * 0.6, 0, pushZ * 0.6);
@@ -389,19 +426,24 @@ jobs:
                       s.buff = 5;
                       return;
                   }
-                  if (walk && d > 14 && s.pearl <= 0 && holdAny(bot, Items.ENDER_PEARL)) {
+                  if (walk && d > 14 && Math.abs(goal.getY() - bot.getY()) < 4 && s.pearl <= 0 && holdAny(bot, Items.ENDER_PEARL)) {
                       useHeld(level, bot, -15);
                       s.pearl = (int) (120 - 60 * skill);
                       return;
                   }
 
-                  if (target != null && s.special <= 0 && d < 4) {
-                      BlockPos pos = target.blockPosition();
-                      if (level.getBlockState(pos).isAir() && use(bot, Items.COBWEB)) {
-                          level.setBlockAndUpdate(pos, Blocks.COBWEB.defaultBlockState());
-                          WEBS.put(pos, 60); WEB_LEVELS.put(pos, level);
-                          s.special = (int) (200 - 120 * skill);
-                      } else if (use(bot, Items.END_CRYSTAL)) {
+                  if (s.web > 0) {
+                  if (--s.web == 0 && target != null) placeWeb(level, bot, target);
+                  return;
+              }
+              if (target != null && s.special <= 0 && d < 3.5 && bot.onGround() && target.onGround()
+                      && level.getBlockState(target.blockPosition()).isAir() && holdAny(bot, Items.COBWEB)) {
+                  s.web = 1 + (int) ((1 - skill) * 8);
+                  s.special = (int) (200 - 120 * skill);
+                  return;
+              }
+              if (target != null && s.special <= 0 && d < 4) {
+                  if (use(bot, Items.END_CRYSTAL)) {
                           level.sendParticles(ParticleTypes.EXPLOSION, target.getX(), target.getY(), target.getZ(), 1, 0, 0, 0, 0);
                           target.hurtServer(level, level.damageSources().explosion(bot, bot), (float) (6 + 8 * skill));
                           s.special = (int) (80 - 55 * skill);
@@ -422,7 +464,22 @@ jobs:
                   if (R.nextDouble() <= 0.45 + 0.53 * skill) bot.attack(target);
               }
 
-              static ItemStack item(ServerLevel level, Item type, int count, Object... enchants) {
+              static void placeWeb(ServerLevel level, ServerPlayer bot, LivingEntity target) {
+              BlockPos pos = target.blockPosition();
+              BlockPos below = pos.below();
+              if (!bot.getMainHandItem().is(Items.COBWEB) || !level.getBlockState(pos).isAir()) return;
+              Vec3 hit = new Vec3(below.getX() + 0.5, below.getY() + 1, below.getZ() + 0.5);
+              if (bot.getEyePosition().distanceTo(hit) > 4.5) return;
+              bot.setXRot((float) Math.toDegrees(Math.atan2(bot.getEyeY() - hit.y,
+                  Math.hypot(hit.x - bot.getX(), hit.z - bot.getZ()))));
+              BlockHitResult result = new BlockHitResult(hit, Direction.UP, below, false);
+              if (bot.gameMode.useItemOn(bot, level, bot.getMainHandItem(), InteractionHand.MAIN_HAND, result).consumesAction()) {
+                  bot.swing(InteractionHand.MAIN_HAND, true);
+                  WEBS.put(pos, 60); WEB_LEVELS.put(pos, level);
+              }
+          }
+
+          static ItemStack item(ServerLevel level, Item type, int count, Object... enchants) {
                   ItemStack stack = new ItemStack(type, count);
                   var registry = level.registryAccess().lookupOrThrow(Registries.ENCHANTMENT);
                   for (int i = 0; i < enchants.length; i += 2) {
@@ -442,7 +499,23 @@ jobs:
                   for (int i = 0; i < 4; i++) bot.setItemSlot(slots[i], item(level, armor[i], 1,
                       Enchantments.PROTECTION, 4, Enchantments.UNBREAKING, 3, Enchantments.MENDING, 1));
                   bot.setItemSlot(EquipmentSlot.OFFHAND, item(level, Items.SHIELD, 1, Enchantments.UNBREAKING, 3, Enchantments.MENDING, 1));
-                  for (int i : new int[]{0, 27}) inv.setItem(i, item(level, Items.NETHERITE_SWORD, 1, Enchantments.SHARPNESS, 5, Enchantments.UNBREAKING, 3));
+                  var materials = level.registryAccess().lookupOrThrow(Registries.TRIM_MATERIAL);
+              var patterns = level.registryAccess().lookupOrThrow(Registries.TRIM_PATTERN);
+              var trims = List.of(TrimPatterns.VEX, TrimPatterns.SILENCE, TrimPatterns.RIB, TrimPatterns.SPIRE);
+              for (int i = 0; i < 4; i++) bot.getItemBySlot(slots[i]).set(DataComponents.TRIM,
+                  new ArmorTrim(materials.getOrThrow(TrimMaterials.DIAMOND), patterns.getOrThrow(trims.get(i))));
+              var banners = level.registryAccess().lookupOrThrow(Registries.BANNER_PATTERN);
+              ItemStack shield = bot.getOffhandItem();
+              shield.set(DataComponents.BASE_COLOR, DyeColor.BLACK);
+              shield.set(DataComponents.BANNER_PATTERNS, new BannerPatternLayers.Builder()
+                  .add(banners.getOrThrow(BannerPatterns.MOJANG), DyeColor.CYAN)
+                  .add(banners.getOrThrow(BannerPatterns.BRICKS), DyeColor.BLACK)
+                  .add(banners.getOrThrow(BannerPatterns.RHOMBUS_MIDDLE), DyeColor.BLACK)
+                  .add(banners.getOrThrow(BannerPatterns.GRADIENT), DyeColor.CYAN)
+                  .add(banners.getOrThrow(BannerPatterns.TRIANGLE_BOTTOM), DyeColor.CYAN)
+                  .add(banners.getOrThrow(BannerPatterns.TRIANGLES_BOTTOM), DyeColor.LIGHT_BLUE)
+                  .build());
+              for (int i : new int[]{0, 27}) inv.setItem(i, item(level, Items.NETHERITE_SWORD, 1, Enchantments.SHARPNESS, 5, Enchantments.UNBREAKING, 3));
                   inv.setItem(1, item(level, Items.NETHERITE_AXE, 1, Enchantments.SHARPNESS, 5, Enchantments.UNBREAKING, 3));
                   for (int i : new int[]{19, 28}) inv.setItem(i, item(level, Items.MACE, 1, Enchantments.DENSITY, 5, Enchantments.UNBREAKING, 3));
                   inv.setItem(2, new ItemStack(Items.GOLDEN_APPLE, 64));
@@ -465,24 +538,140 @@ jobs:
                   inv.setSelectedSlot(0);
               }
 
+              static final String WARLORD = "Netherite Warlord";
+              static final Set<UUID> NAMING = new HashSet<>();
+              static final Codec<List<ItemStack>> KIT_CODEC = ItemStack.OPTIONAL_CODEC.listOf();
+
+              static Path kitFile(MinecraftServer server) {
+                  return server.getWorldPath(LevelResource.ROOT).resolve("botkits.dat");
+              }
+
+              static CompoundTag loadKits(MinecraftServer server) {
+                  try {
+                      CompoundTag tag = NbtIo.read(kitFile(server));
+                      return tag == null ? new CompoundTag() : tag;
+                  } catch (IOException e) {
+                      throw new java.io.UncheckedIOException(e);
+                  }
+              }
+
+              static void storeKits(MinecraftServer server, CompoundTag kits) {
+                  try {
+                      NbtIo.write(kits, kitFile(server));
+                  } catch (IOException e) {
+                      throw new java.io.UncheckedIOException(e);
+                  }
+              }
+
+              static void saveKit(ServerPlayer p, String name) {
+                  if (name.equalsIgnoreCase("iptal")) { say(p, "İptal edildi"); return; }
+                  if (name.isEmpty() || name.length() > 32 || name.equalsIgnoreCase(WARLORD)) {
+                      say(p, "Bu ad kullanılamaz, /bot kit ile tekrar dene");
+                      return;
+                  }
+                  MinecraftServer server = p.level().getServer();
+                  CompoundTag kits = loadKits(server);
+                  if (!kits.contains(name) && kits.keySet().size() >= 44) { say(p, "Kit sınırı doldu"); return; }
+                  List<ItemStack> items = new ArrayList<>();
+                  for (int i = 0; i < p.getInventory().getContainerSize(); i++) items.add(p.getInventory().getItem(i).copy());
+                  var ops = server.registryAccess().createSerializationContext(NbtOps.INSTANCE);
+                  kits.put(name, KIT_CODEC.encodeStart(ops, items).getOrThrow());
+                  storeKits(server, kits);
+                  say(p, "Kit kaydedildi: " + name);
+              }
+
+              static void applyKit(ServerPlayer target, String name) {
+                  if (name.equals(WARLORD)) { giveKit(target); return; }
+                  MinecraftServer server = target.level().getServer();
+                  CompoundTag kits = loadKits(server);
+                  if (!kits.contains(name)) return;
+                  var ops = server.registryAccess().createSerializationContext(NbtOps.INSTANCE);
+                  List<ItemStack> items = KIT_CODEC.parse(ops, kits.get(name)).getOrThrow();
+                  Inventory inv = target.getInventory();
+                  inv.clearContent();
+                  for (int i = 0; i < items.size() && i < inv.getContainerSize(); i++) inv.setItem(i, items.get(i).copy());
+              }
+
               static void openKits(ServerPlayer p) {
-                  SimpleContainer box = new SimpleContainer(9);
-                  box.setItem(4, icon(Items.NETHERITE_SWORD, "Netherite Warlord", true, "Tıkla: botlarına verilir"));
-                  p.openMenu(new SimpleMenuProvider((id, inv, pl) -> new KitMenu(id, inv, box), Component.literal("Bot Kitleri")));
+                  SimpleContainer box = new SimpleContainer(54);
+                  p.openMenu(new SimpleMenuProvider((id, inv, pl) -> new KitMenu(id, inv, box, p), Component.literal("Bot Kitleri")));
               }
 
               static class KitMenu extends ChestMenu {
-                  KitMenu(int id, Inventory inv, SimpleContainer box) { super(MenuType.GENERIC_9x1, id, inv, box, 1); }
+                  final SimpleContainer box;
+                  final List<String> kits = new ArrayList<>();
+                  final List<UUID> players = new ArrayList<>();
+                  String selected;
+
+                  KitMenu(int id, Inventory inv, SimpleContainer box, ServerPlayer p) {
+                      super(MenuType.GENERIC_9x6, id, inv, box, 6);
+                      this.box = box;
+                      draw(p);
+                  }
+
+                  void draw(ServerPlayer p) {
+                      box.clearContent();
+                      if (selected == null) {
+                          kits.clear();
+                          kits.add(WARLORD);
+                          kits.addAll(loadKits(p.level().getServer()).keySet().stream().sorted().limit(44).toList());
+                          for (int i = 0; i < kits.size(); i++)
+                              box.setItem(i, icon(i == 0 ? Items.NETHERITE_SWORD : Items.CHEST, kits.get(i), i == 0, "Tıkla: kiti seç"));
+                          box.setItem(49, icon(Items.WRITABLE_BOOK, "Envanterimi kaydet", true, "Sonra chate kit adını yaz"));
+                          return;
+                      }
+                      box.setItem(0, icon(Items.ARROW, "Geri", false, selected));
+                      box.setItem(2, icon(Items.PLAYER_HEAD, "Bana ver", false, selected));
+                      box.setItem(3, icon(Items.ARMOR_STAND, "Botlarıma ver", false, selected));
+                      box.setItem(4, icon(Items.BEACON, "Herkese ver", false, selected));
+                      if (!selected.equals(WARLORD)) box.setItem(8, icon(Items.BARRIER, "Kiti sil", false, selected));
+                      players.clear();
+                      for (ServerPlayer other : p.level().getServer().getPlayerList().getPlayers()) {
+                          if (players.size() >= 45) break;
+                          box.setItem(9 + players.size(), icon(Items.PLAYER_HEAD, other.getName().getString(), false, "Tıkla: bu oyuncuya ver"));
+                          players.add(other.getUUID());
+                      }
+                  }
+
                   @Override
                   public ItemStack quickMoveStack(Player player, int slot) { return ItemStack.EMPTY; }
+
                   @Override
                   public void clicked(int slot, int button, ClickType type, Player player) {
                       ServerPlayer p = (ServerPlayer) player;
-                      if (slot == 4) {
-                          List<ServerPlayer> list = bots(p);
-                          list.forEach(BotMod::giveKit);
-                          say(p, list.isEmpty() ? "Önce /bot spawn yaz" : "Netherite Warlord kiti verildi");
+                      MinecraftServer server = p.level().getServer();
+                      if (selected == null) {
+                          if (slot >= 0 && slot < kits.size()) selected = kits.get(slot);
+                          else if (slot == 49) {
+                              NAMING.add(p.getUUID());
+                              p.closeContainer();
+                              say(p, "Kit adını chate yaz (vazgeçmek için: iptal)");
+                              return;
+                          }
+                      } else if (slot == 0) selected = null;
+                      else if (slot == 2) { applyKit(p, selected); say(p, "Kit sana verildi"); }
+                      else if (slot == 3) {
+                          String kit = selected;
+                          bots(p).forEach(bot -> applyKit(bot, kit));
+                          say(p, "Kit botlarına verildi");
+                      } else if (slot == 4) {
+                          String kit = selected;
+                          new ArrayList<>(server.getPlayerList().getPlayers()).forEach(other -> applyKit(other, kit));
+                          say(p, "Kit herkese verildi");
+                      } else if (slot == 8 && !selected.equals(WARLORD)) {
+                          CompoundTag all = loadKits(server);
+                          all.remove(selected);
+                          storeKits(server, all);
+                          say(p, "Kit silindi: " + selected);
+                          selected = null;
+                      } else if (slot >= 9 && slot - 9 < players.size()) {
+                          ServerPlayer other = server.getPlayerList().getPlayer(players.get(slot - 9));
+                          if (other != null) {
+                              applyKit(other, selected);
+                              say(p, "Kit verildi: " + other.getName().getString());
+                          }
                       }
+                      draw(p);
                       sendAllDataToRemote();
                   }
               }
