@@ -579,7 +579,7 @@ jobs:
                   .add(banners.getOrThrow(BannerPatterns.TRIANGLES_BOTTOM), DyeColor.LIGHT_BLUE)
                   .build());
               inv.setItem(0, item(level, Items.NETHERITE_SWORD, 1, Enchantments.SHARPNESS, 5, Enchantments.FIRE_ASPECT, 2, Enchantments.UNBREAKING, 3, Enchantments.MENDING, 1));
-              inv.setItem(27, item(level, Items.NETHERITE_SWORD, 1, Enchantments.SHARPNESS, 5, Enchantments.FIRE_ASPECT, 2, Enchantments.UNBREAKING, 3, Enchantments.MENDING, 1, Enchantments.SWEEPING_EDGE, 1));
+              inv.setItem(27, item(level, Items.NETHERITE_SWORD, 1, Enchantments.SHARPNESS, 5, Enchantments.FIRE_ASPECT, 2, Enchantments.UNBREAKING, 3, Enchantments.MENDING, 1, Enchantments.KNOCKBACK, 1));
                   inv.setItem(1, item(level, Items.NETHERITE_AXE, 1, Enchantments.SHARPNESS, 5, Enchantments.UNBREAKING, 3));
                   inv.setItem(19, item(level, Items.MACE, 1, Enchantments.DENSITY, 5, Enchantments.WIND_BURST, 3,
                   Enchantments.MENDING, 1, Enchantments.UNBREAKING, 3));
