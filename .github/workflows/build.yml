@@ -120,7 +120,7 @@ jobs:
               static final Random R = new Random();
 
               static class Settings { int tier = 0; boolean follow = true, retaliate = true, monsters = false, chat = true, stap = true, emace = true; }
-              static class State { boolean fighting; int attack, special, buff, pearl, totem, hurt, web, launch, mace, stap, strafe, dir = 1, fly; BlockPos pillar; int em, emWait; boolean emHit, announced; int call; double vy; Vec3 kb; }
+              static class State { boolean fighting; int attack, special, buff, pearl, totem, hurt, web, launch, mace, stap, strafe, dir = 1, fly; BlockPos pillar; int em, emWait; boolean emHit, announced; int call, craft; UUID craftFor; int webWait, combo; double vy; Vec3 kb; }
               static final Map<UUID, Settings> SETTINGS = new HashMap<>();
               static final Map<UUID, State> STATES = new HashMap<>();
               static final Map<BlockPos, Integer> WEBS = new HashMap<>();
@@ -148,6 +148,8 @@ jobs:
                           .then(Commands.literal("manhut").executes(c -> { openHunt(c.getSource().getPlayerOrException()); return 1; }))
                           .then(Commands.literal("ordu").then(Commands.argument("sayi", com.mojang.brigadier.arguments.IntegerArgumentType.integer(1, 30))
                               .executes(c -> army(c.getSource(), com.mojang.brigadier.arguments.IntegerArgumentType.getInteger(c, "sayi")))))
+                          .then(Commands.literal("takim").executes(c -> { openTeams(c.getSource().getPlayerOrException()); return 1; }))
+                          .then(Commands.literal("takım").executes(c -> { openTeams(c.getSource().getPlayerOrException()); return 1; }))
                           .then(Commands.literal("settings").executes(c -> { open(c.getSource().getPlayerOrException()); return 1; }))
                           .then(Commands.literal("tier").then(Commands.argument("tier", StringArgumentType.word())
                               .suggests((c, b) -> SharedSuggestionProvider.suggest(TIERS, b))
@@ -170,6 +172,15 @@ jobs:
                       c.getSource().sendSuccess(() -> Component.literal("Kit herkese verildi"), false);
                       return all.size();
                   }))));
+                  ServerLivingEntityEvents.ALLOW_DEATH.register((entity, source, amount) -> {
+                      Entity killer = source.getEntity();
+                      if (killer == null) return true;
+                      Duel duel = DUELS.get(killer.getUUID());
+                      if (duel == null || !duel.lone.equals(entity.getUUID())) return true;
+                      ((LivingEntity) entity).setHealth(1);
+                      duel.won = true;
+                      return false;
+                  });
                   ServerLivingEntityEvents.AFTER_DAMAGE.register((entity, source, base, taken, blocked) -> {
                       Entity attacker = source.getEntity();
                       if (blocked || attacker == null || attacker == entity || !BOTS.containsKey(entity.getUUID())) return;
@@ -179,6 +190,7 @@ jobs:
                       State s = STATES.computeIfAbsent(entity.getUUID(), k -> new State());
                       s.kb = new Vec3(dx / d * power, 0.4, dz / d * power);
                       s.hurt = 8;
+                  s.combo = 0;
                   });
               }
 
@@ -238,7 +250,8 @@ jobs:
 
               static void remove(ServerPlayer bot) {
                   if (BOTS.remove(bot.getUUID()) == null) return;
-                  STATES.remove(bot.getUUID());
+                  TEAMS.remove(bot.getUUID());
+              STATES.remove(bot.getUUID());
                   bot.level().getServer().getPlayerList().remove(bot);
               }
 
@@ -278,6 +291,7 @@ jobs:
                       return true;
                   });
                   tickHunts(server);
+          duelTick(server);
                   for (Bot b : new ArrayList<>(BOTS.values())) {
                       ServerPlayer bot = b.player(), p = server.getPlayerList().getPlayer(b.owner());
                       b.channel().runPendingTasks();
@@ -373,11 +387,33 @@ jobs:
                   if (!p.isAlive() || p.isCreative() || p.isSpectator()) s.fighting = false;
 
                   if (s.fighting)
-                      for (ServerPlayer other : bots(p)) STATES.computeIfAbsent(other.getUUID(), k -> new State()).fighting = true;
+                      for (ServerPlayer other : mates(p, bot)) STATES.computeIfAbsent(other.getUUID(), k -> new State()).fighting = true;
                   LivingEntity target = s.fighting ? p : null;
                   if (target == null && set.monsters) {
                       for (LivingEntity e : level.getEntitiesOfClass(LivingEntity.class, bot.getBoundingBox().inflate(10),
                               e -> e instanceof Enemy && e.isAlive())) { target = e; break; }
+                  }
+                  Integer myTeam = TEAMS.get(bot.getUUID());
+                  if (myTeam != null) {
+                      List<ServerPlayer> friends = new ArrayList<>(mates(p, bot));
+                      if (myTeam.equals(TEAMS.get(p.getUUID()))) {
+                          friends.add(p);
+                          s.fighting = false;
+                          if (target == p) target = null;
+                      }
+                      for (ServerPlayer friend : friends) {
+                          LivingEntity foe = friend.getLastHurtByMob();
+                          if (foe == null && friend.tickCount - friend.getLastHurtMobTimestamp() < 100) foe = friend.getLastHurtMob();
+                          if (foe != null && foe.isAlive() && foe != bot && !myTeam.equals(TEAMS.get(foe.getUUID())) && !inDuel(foe.getUUID())) {
+                              target = foe;
+                              break;
+                          }
+                      }
+                  }
+                  UUID rival = rivalOf(bot.getUUID());
+                  if (rival != null) {
+                      ServerPlayer opponent = level.getServer().getPlayerList().getPlayer(rival);
+                      if (opponent != null) target = opponent;
                   }
                   LivingEntity goal = target != null ? target : p;
                   boolean walk = target != null || set.follow;
@@ -387,7 +423,7 @@ jobs:
                   double d = Math.max(0.01, Math.sqrt(dx * dx + dz * dz));
                   float yaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
                   bot.setYRot(yaw); bot.setYHeadRot(yaw); bot.setYBodyRot(yaw);
-                  s.attack--; s.mace--; s.emWait--; s.special--; s.buff--; s.pearl--; s.hurt--;
+                  s.webWait--; s.attack--; s.mace--; s.emWait--; s.special--; s.buff--; s.pearl--; s.hurt--;
                   if (airMace(level, bot, target, s, set, skill, dx / d, dz / d, d)) return;
 
                   double forward = walk && d > (target == null ? 3 : 2.6) ? 0.17 + 0.12 * skill : 0;
@@ -399,8 +435,9 @@ jobs:
                       }
                       side = s.dir * 0.06 * skill;
                   }
+                  if (s.combo > 0) { s.combo--; side = 0; if (walk && d > 2.4) forward = 0.32; }
                   if (s.stap > 0) { s.stap--; forward = -0.18; }
-                  List<ServerPlayer> team = bots(p);
+                  List<ServerPlayer> team = mates(p, bot);
                   if (!s.fighting) s.announced = false;
                   s.call--;
                   if (team.size() > 1 && target != null) {
@@ -422,6 +459,8 @@ jobs:
                           }
                       }
                   }
+                  if (team.size() > 1) teamWork(team, p, bot, s, set);
+                  if (s.craft > 0 && target != null) forward = -0.15;
                   if (bot.hasEffect(MobEffects.SPEED)) { forward *= 1.3; side *= 1.3; }
                   if (bot.isUsingItem()) { forward *= 0.4; side *= 0.4; }
                   if (s.hurt > 0) { forward = 0; side = 0; }
@@ -505,6 +544,11 @@ jobs:
                               || (bot.getFoodData().needsFood() && holdAny(bot, Items.GOLDEN_CARROT, Items.COOKED_BEEF, Items.BREAD)));
                   if (eat) {
                       bot.startUsingItem(InteractionHand.MAIN_HAND);
+                      if (target != null && team.size() > 1 && s.call <= 0) {
+                          s.call = 200;
+                          teamSay(p, set, bot, "Yemek yiyorum, yardım edin!");
+                          teamSay(p, set, team.get((team.indexOf(bot) + 1) % team.size()), "Ye sen, ben koruyorum!");
+                      }
                       return;
                   }
                   boolean worn = false;
@@ -527,10 +571,11 @@ jobs:
                   if (--s.web == 0 && target != null) placeWeb(level, bot, target);
                   return;
               }
-              if (target != null && s.special <= 0 && d < 3.5 && ground && target.onGround()
-                      && level.getBlockState(target.blockPosition()).isAir() && holdAny(bot, Items.COBWEB)) {
+              if (target != null && s.webWait <= 0 && d < 3.5 && ground && target.onGround()
+                      && level.getBlockState(target.blockPosition()).isAir() && WEBS.keySet().stream().noneMatch(w -> w.closerThan(bot.blockPosition(), 8))
+                      && holdAny(bot, Items.COBWEB)) {
                   s.web = 1 + (int) ((1 - skill) * 8);
-                  s.special = (int) (200 - 120 * skill);
+                  s.webWait = (int) (500 - 200 * skill);
                   return;
               }
               if (target != null && s.special <= 0 && d < 4) {
@@ -552,10 +597,12 @@ jobs:
                   if (!smash && bot.getAttackStrengthScale(0.5f) < 0.3 + 0.65 * skill) return;
                   s.attack = 2 + (int) ((1 - skill) * 12);
                   bot.swing(InteractionHand.MAIN_HAND, true);
-                  if (R.nextDouble() <= 0.45 + 0.53 * skill) {
+                  if (s.combo > 0 || R.nextDouble() <= 0.45 + 0.53 * skill) {
                       bot.setSprinting(true);
+                      face(bot, target);
                       bot.attack(target);
                       if (set.stap && R.nextDouble() < 0.03 + 0.87 * skill) s.stap = 4;
+                      if (R.nextDouble() < 0.03 + 0.82 * skill) { s.combo = 30; s.attack = 1; }
                   }
               }
 
@@ -610,6 +657,7 @@ jobs:
                       holdAny(bot, Items.MACE);
                       if (s.emHit && target != null && bot.fallDistance > 1.5 && bot.distanceTo(target) <= 3.2) {
                           bot.swing(InteractionHand.MAIN_HAND, true);
+                          face(bot, target);
                           bot.attack(target);
                           s.emHit = false;
                       }
@@ -621,6 +669,73 @@ jobs:
                   level.getChunkSource().move(bot);
                   if (s.em > 17 && (!level.noCollision(bot, bot.getBoundingBox().move(0, -0.1, 0)) || s.em > 100)) s.em = 0;
                   return true;
+              }
+
+              static final EquipmentSlot[] ARMOR_SLOTS = {EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET};
+
+              static boolean needsGear(ServerPlayer bot) {
+                  for (EquipmentSlot slot : ARMOR_SLOTS) if (bot.getItemBySlot(slot).isEmpty()) return true;
+                  return find(bot, Items.STONE_SWORD) < 0 && find(bot, Items.IRON_SWORD) < 0
+                      && find(bot, Items.DIAMOND_SWORD) < 0 && find(bot, Items.NETHERITE_SWORD) < 0;
+              }
+
+              static boolean share(ServerPlayer from, ServerPlayer to, Item item) {
+                  int i = find(from, item);
+                  if (i < 0) return false;
+                  ItemStack stack = from.getInventory().getItem(i);
+                  if (stack.getCount() < 2 && item != Items.TOTEM_OF_UNDYING) return false;
+                  ItemStack gift = stack.split(item == Items.TOTEM_OF_UNDYING ? 1 : stack.getCount() / 2);
+                  if (to.getInventory().add(gift)) return true;
+                  stack.grow(gift.getCount());
+                  return false;
+              }
+
+              static void teamWork(List<ServerPlayer> team, ServerPlayer p, ServerPlayer bot, State s, Settings set) {
+                  if (s.craft > 0) {
+                      if (--s.craft > 0) return;
+                      for (ServerPlayer mate : team) {
+                          if (!mate.getUUID().equals(s.craftFor)) continue;
+                          Item[] iron = {Items.IRON_HELMET, Items.IRON_CHESTPLATE, Items.IRON_LEGGINGS, Items.IRON_BOOTS};
+                          for (int i = 0; i < 4; i++)
+                              if (mate.getItemBySlot(ARMOR_SLOTS[i]).isEmpty()) mate.setItemSlot(ARMOR_SLOTS[i], new ItemStack(iron[i]));
+                          if (needsGear(mate)) mate.getInventory().add(new ItemStack(Items.IRON_SWORD));
+                          teamSay(p, set, bot, mate == bot ? "Demir setim hazır!" : mate.getName().getString() + ", demir set hazır, al!");
+                      }
+                      return;
+                  }
+                  if (bot.tickCount % 60 != 0) return;
+                  if (team.indexOf(bot) == team.size() - 1) {
+                      boolean busy = team.stream().anyMatch(m -> STATES.containsKey(m.getUUID()) && STATES.get(m.getUUID()).craft > 0);
+                      for (ServerPlayer mate : team) {
+                          if (busy || !needsGear(mate)) continue;
+                          s.craft = 200;
+                          s.craftFor = mate.getUUID();
+                          teamSay(p, set, bot, "Siz saldırın, ben " + (mate == bot ? "kendime" : mate.getName().getString() + " için") + " demir set yapıyorum!");
+                          teamSay(p, set, team.get(0), "Tamam, ben oyalıyorum!");
+                          break;
+                      }
+                  }
+                  for (ServerPlayer mate : team) {
+                      if (mate == bot) continue;
+                      if (mate.getHealth() < 10 && find(mate, Items.GOLDEN_APPLE) < 0 && share(bot, mate, Items.GOLDEN_APPLE))
+                          teamSay(p, set, bot, mate.getName().getString() + ", al sana elma!");
+                      else if (find(mate, Items.COOKED_BEEF) < 0 && find(mate, Items.GOLDEN_CARROT) < 0 && mate.getFoodData().needsFood()
+                              && (share(bot, mate, Items.COOKED_BEEF) || share(bot, mate, Items.GOLDEN_CARROT)))
+                          teamSay(p, set, bot, mate.getName().getString() + ", yemek bende, al!");
+                      int totems = 0;
+                      for (int i = 0; i < 36; i++) if (bot.getInventory().getItem(i).is(Items.TOTEM_OF_UNDYING)) totems++;
+                      if (totems > 1 && !mate.getOffhandItem().is(Items.TOTEM_OF_UNDYING) && find(mate, Items.TOTEM_OF_UNDYING) < 0
+                              && share(bot, mate, Items.TOTEM_OF_UNDYING))
+                          teamSay(p, set, bot, mate.getName().getString() + ", totem al, dikkat et!");
+                  }
+                  if (s.fighting && bot.tickCount % 300 == 0)
+                      teamSay(p, set, bot, team.indexOf(bot) % 2 == 0 ? "Sıkıştırın, kaçmasın!" : "Ben arkasını tutuyorum!");
+              }
+
+              static void face(ServerPlayer bot, LivingEntity target) {
+                  bot.lookAt(net.minecraft.commands.arguments.EntityAnchorArgument.Anchor.EYES, target.getEyePosition());
+                  bot.setYHeadRot(bot.getYRot());
+                  bot.setYBodyRot(bot.getYRot());
               }
 
               static void teamSay(ServerPlayer p, Settings set, ServerPlayer bot, String text) {
@@ -945,7 +1060,14 @@ jobs:
                               ServerPlayer bot = server.getPlayerList().getPlayerByName(name);
                               if (bot != null) huntGear(bot, hunt.stage);
                           }
-                          say(p, hunt.playerRuns ? "Avcılar güçlendi!" : "Kaçan güçlendi! (aşama " + hunt.stage + "/6)");
+                          if (hunt.playerRuns) {
+                String[] loot = {"demir kılıç ve kask", "tam demir set", "elmas kılıç ve göğüslük", "tam elmas set"};
+                List<ServerPlayer> mates = bots(p);
+                if (!mates.isEmpty() && hunt.stage <= 4) {
+                    teamSay(p, settings(p), mates.get(0), "Siz onu kovalayın, ben " + loot[hunt.stage - 1] + " yaptım, dağıtıyorum!");
+                    if (mates.size() > 1) teamSay(p, settings(p), mates.get(1), "Eyvallah, aldım!");
+                }
+            } else say(p, "Kaçan güçlendi! (aşama " + hunt.stage + "/6)");
                       }
                       for (String name : new ArrayList<>(hunt.respawn.keySet())) {
                           int left = hunt.respawn.merge(name, -1, Integer::sum);
@@ -1006,12 +1128,13 @@ jobs:
                   bot.move(MoverType.SELF, new Vec3(x * 0.25 + push.x, st.vy, z * 0.25 + push.z));
                   bot.setDeltaMovement(push.x * 0.6, 0, push.z * 0.6);
                   bot.doCheckFallDamage(bot.getX() - oldX, bot.getY() - oldY, bot.getZ() - oldZ, ground);
+                  if (bot.level() == p.level() && bot.distanceTo(p) < 3.5) face(bot, p);
                   level.getChunkSource().move(bot);
                   if (bot.tickCount % 80 == 0) bot.heal(1);
                   if (--st.attack <= 0 && bot.level() == p.level() && bot.distanceTo(p) < 3 && !p.isCreative()) {
                       st.attack = 15;
-                      bot.lookAt(net.minecraft.commands.arguments.EntityAnchorArgument.Anchor.EYES, p.getEyePosition());
                       bot.swing(InteractionHand.MAIN_HAND, true);
+                      face(bot, p);
                       bot.attack(p);
                   }
               }
@@ -1036,6 +1159,136 @@ jobs:
                       p.closeContainer();
                       if (slot == 4) endHunt(p.level().getServer(), p.getUUID());
                       else startHunt(p, slot == 6);
+                  }
+              }
+
+              static final Map<UUID, Integer> TEAMS = new HashMap<>();
+              static final String[] TEAM_NAMES = {"Kırmızı", "Mavi", "Yeşil", "Sarı"};
+
+              static class Duel {
+                  final UUID lone;
+                  boolean won;
+                  int ticks;
+                  Duel(UUID lone) { this.lone = lone; }
+              }
+              static final Map<UUID, Duel> DUELS = new HashMap<>();
+              static int inviteTimer;
+
+              static UUID rivalOf(UUID bot) {
+                  Duel duel = DUELS.get(bot);
+                  if (duel != null) return duel.lone;
+                  for (var e : DUELS.entrySet()) if (e.getValue().lone.equals(bot)) return e.getKey();
+                  return null;
+              }
+
+              static boolean inDuel(UUID bot) { return rivalOf(bot) != null; }
+
+              static void duelTick(MinecraftServer server) {
+                  var players = server.getPlayerList();
+                  for (UUID id : new ArrayList<>(DUELS.keySet())) {
+                      Duel duel = DUELS.get(id);
+                      ServerPlayer recruiter = players.getPlayer(id), lone = players.getPlayer(duel.lone);
+                      if (recruiter == null || lone == null || !BOTS.containsKey(id) || !BOTS.containsKey(duel.lone)
+                              || !recruiter.isAlive() || !lone.isAlive()) {
+                          DUELS.remove(id);
+                          if (lone != null && lone.isAlive() && (recruiter == null || !recruiter.isAlive()))
+                              players.broadcastSystemMessage(Component.literal("<" + lone.getName().getString() + "> Ben kazandım!"), false);
+                          continue;
+                      }
+                      Integer team = TEAMS.get(id);
+                      if (team != null && (duel.won || lone.getHealth() <= 6)) {
+                          TEAMS.put(duel.lone, team);
+                          STATES.remove(id);
+                          STATES.remove(duel.lone);
+                          recruiter.setLastHurtByMob(null);
+                          lone.setLastHurtByMob(null);
+                          recruiter.setHealth(recruiter.getMaxHealth());
+                          lone.setHealth(lone.getMaxHealth());
+                          DUELS.remove(id);
+                          players.broadcastSystemMessage(Component.literal("<" + lone.getName().getString() + "> Tamam, "
+                              + TEAM_NAMES[team] + " takıma katılıyorum!"), false);
+                      } else if (team == null || ++duel.ticks > 1200) DUELS.remove(id);
+                  }
+                  if (++inviteTimer % 300 != 0) return;
+                  for (Bot a : BOTS.values()) {
+                      ServerPlayer recruiter = a.player();
+                      if (!TEAMS.containsKey(recruiter.getUUID()) || inDuel(recruiter.getUUID()) || recruiter.getHealth() < 14) continue;
+                      for (Bot b : BOTS.values()) {
+                          ServerPlayer lone = b.player();
+                          if (!a.owner().equals(b.owner()) || TEAMS.containsKey(lone.getUUID()) || inDuel(lone.getUUID())) continue;
+                          if (HUNTS.containsKey(a.owner()) || lone.level() != recruiter.level() || lone.distanceTo(recruiter) > 24) continue;
+                          DUELS.put(recruiter.getUUID(), new Duel(lone.getUUID()));
+                          players.broadcastSystemMessage(Component.literal("<" + recruiter.getName().getString() + "> "
+                              + lone.getName().getString() + ", takımıma katıl! Yenersem bizdensin."), false);
+                          players.broadcastSystemMessage(Component.literal("<" + lone.getName().getString() + "> Yenebilirsen gel!"), false);
+                          return;
+                      }
+                  }
+              }
+              static List<ServerPlayer> mates(ServerPlayer p, ServerPlayer bot) {
+                  Integer team = TEAMS.get(bot.getUUID());
+                  return bots(p).stream().filter(b -> Objects.equals(TEAMS.get(b.getUUID()), team)).toList();
+              }
+
+              static void openTeams(ServerPlayer p) {
+                  SimpleContainer box = new SimpleContainer(18);
+                  p.openMenu(new SimpleMenuProvider((id, inv, pl) -> new TeamMenu(id, inv, box, p), Component.literal("Bot Takımları")));
+              }
+
+              static class TeamMenu extends ChestMenu {
+                  final SimpleContainer box;
+                  int selected;
+
+                  TeamMenu(int id, Inventory inv, SimpleContainer box, ServerPlayer p) {
+                      super(MenuType.GENERIC_9x2, id, inv, box, 2);
+                      this.box = box;
+                      selected = TEAMS.getOrDefault(p.getUUID(), 0);
+                      draw(p);
+                  }
+
+                  void draw(ServerPlayer p) {
+                      box.clearContent();
+                      Item[] wool = {Items.RED_WOOL, Items.BLUE_WOOL, Items.LIME_WOOL, Items.YELLOW_WOOL};
+                      for (int i = 0; i < 4; i++) {
+                          int team = i;
+                          long count = bots(p).stream().filter(b -> Objects.equals(TEAMS.get(b.getUUID()), team)).count();
+                          box.setItem(i, icon(wool[i], TEAM_NAMES[i] + " takım: " + count + " bot", selected == i, "Takımı seç"));
+                      }
+                      boolean joined = Objects.equals(TEAMS.get(p.getUUID()), selected);
+                      box.setItem(9, icon(Items.PLAYER_HEAD, joined ? "Takımdan ayrıl" : "Ben de katıl", joined, TEAM_NAMES[selected]));
+                      box.setItem(11, icon(Items.EMERALD, "1 bot al", false, "Takımsız botlardan"));
+                      box.setItem(12, icon(Items.EMERALD_BLOCK, "5 bot al", false, "Takımsız botlardan"));
+                      box.setItem(13, icon(Items.REDSTONE, "1 bot çıkar", false, TEAM_NAMES[selected]));
+                      box.setItem(17, icon(Items.BARRIER, "Takımı dağıt", false, TEAM_NAMES[selected]));
+                  }
+
+                  @Override
+                  public ItemStack quickMoveStack(Player player, int slot) { return ItemStack.EMPTY; }
+
+                  @Override
+                  public void clicked(int slot, int button, ClickType type, Player player) {
+                      ServerPlayer p = (ServerPlayer) player;
+                      if (slot >= 0 && slot < 4) selected = slot;
+                      else if (slot == 9) {
+                          if (!TEAMS.remove(p.getUUID(), selected)) TEAMS.put(p.getUUID(), selected);
+                      } else if (slot == 11 || slot == 12) {
+                          int left = slot == 11 ? 1 : 5;
+                          for (ServerPlayer bot : bots(p)) {
+                              if (left == 0) break;
+                              if (TEAMS.containsKey(bot.getUUID())) continue;
+                              TEAMS.put(bot.getUUID(), selected);
+                              STATES.remove(bot.getUUID());
+                              left--;
+                          }
+                          if (left > 0) say(p, "Takımsız bot kalmadı, /bot ordu ile çağır");
+                      } else if (slot == 13) {
+                          for (ServerPlayer bot : bots(p))
+                              if (TEAMS.remove(bot.getUUID(), selected)) { STATES.remove(bot.getUUID()); break; }
+                      } else if (slot == 17) {
+                          TEAMS.values().removeIf(team -> team == selected);
+                      }
+                      draw(p);
+                      sendAllDataToRemote();
                   }
               }
 
