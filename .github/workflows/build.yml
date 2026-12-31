@@ -984,10 +984,10 @@ jobs:
                   Inventory inv = bot.getInventory();
                   inv.clearContent();
                   EquipmentSlot[] slots = {EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET};
-                  bot.setItemSlot(EquipmentSlot.HEAD, item(level, Items.NETHERITE_HELMET, 1, Enchantments.PROTECTION, 4, Enchantments.UNBREAKING, 3, Enchantments.MENDING, 1, Enchantments.THORNS, 3, Enchantments.RESPIRATION, 3, Enchantments.AQUA_AFFINITY, 1));
-                  bot.setItemSlot(EquipmentSlot.CHEST, item(level, Items.NETHERITE_CHESTPLATE, 1, Enchantments.PROTECTION, 4, Enchantments.UNBREAKING, 3, Enchantments.MENDING, 1, Enchantments.THORNS, 3));
-                  bot.setItemSlot(EquipmentSlot.LEGS, item(level, Items.NETHERITE_LEGGINGS, 1, Enchantments.PROTECTION, 4, Enchantments.UNBREAKING, 3, Enchantments.MENDING, 1, Enchantments.THORNS, 3, Enchantments.SWIFT_SNEAK, 3));
-                  bot.setItemSlot(EquipmentSlot.FEET, item(level, Items.NETHERITE_BOOTS, 1, Enchantments.PROTECTION, 4, Enchantments.UNBREAKING, 3, Enchantments.MENDING, 1, Enchantments.THORNS, 3, Enchantments.FEATHER_FALLING, 4, Enchantments.DEPTH_STRIDER, 3, Enchantments.SOUL_SPEED, 3));
+                  bot.setItemSlot(EquipmentSlot.HEAD, item(level, Items.NETHERITE_HELMET, 1, Enchantments.PROTECTION, 4, Enchantments.UNBREAKING, 3, Enchantments.MENDING, 1, Enchantments.RESPIRATION, 3, Enchantments.AQUA_AFFINITY, 1));
+                  bot.setItemSlot(EquipmentSlot.CHEST, item(level, Items.NETHERITE_CHESTPLATE, 1, Enchantments.PROTECTION, 4, Enchantments.UNBREAKING, 3, Enchantments.MENDING, 1));
+                  bot.setItemSlot(EquipmentSlot.LEGS, item(level, Items.NETHERITE_LEGGINGS, 1, Enchantments.PROTECTION, 4, Enchantments.UNBREAKING, 3, Enchantments.MENDING, 1, Enchantments.SWIFT_SNEAK, 3));
+                  bot.setItemSlot(EquipmentSlot.FEET, item(level, Items.NETHERITE_BOOTS, 1, Enchantments.PROTECTION, 4, Enchantments.UNBREAKING, 3, Enchantments.MENDING, 1, Enchantments.FEATHER_FALLING, 4, Enchantments.DEPTH_STRIDER, 3, Enchantments.SOUL_SPEED, 3));
                   bot.setItemSlot(EquipmentSlot.OFFHAND, item(level, Items.SHIELD, 1, Enchantments.UNBREAKING, 3, Enchantments.MENDING, 1));
                   var materials = level.registryAccess().lookupOrThrow(Registries.TRIM_MATERIAL);
               var patterns = level.registryAccess().lookupOrThrow(Registries.TRIM_PATTERN);
