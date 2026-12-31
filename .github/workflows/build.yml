@@ -365,9 +365,11 @@ jobs:
                       var equippable = stack.get(DataComponents.EQUIPPABLE);
                       if (equippable == null) continue;
                       EquipmentSlot slot = equippable.slot();
-                      if (slot.getType() == EquipmentSlot.Type.HUMANOID_ARMOR && bot.getItemBySlot(slot).isEmpty()) {
+                      if (slot.getType() == EquipmentSlot.Type.HUMANOID_ARMOR && !bot.getItemBySlot(slot).is(Items.ELYTRA)
+                          && !stack.is(Items.ELYTRA) && rank(stack.getItem()) > rank(bot.getItemBySlot(slot).getItem())) {
+                          ItemStack old = bot.getItemBySlot(slot).copy();
                           bot.setItemSlot(slot, stack.copy());
-                          inv.setItem(i, ItemStack.EMPTY);
+                          inv.setItem(i, old);
                       }
                   }
                   if (bot.getOffhandItem().isEmpty()) {
@@ -420,6 +422,7 @@ jobs:
                   }
                   LivingEntity goal = target != null ? target : p;
                   boolean walk = target != null || set.follow;
+                  if (loot(level, p, bot, s, target)) return;
                   if (target == null && s.gather && gather(level, p, bot, s, set, mates(p, bot))) return;
               if (target == null && walk && !HUNTS.containsKey(p.getUUID()) && bot.distanceTo(p) > 40) { bot.teleportTo(p.getX(), p.getY(), p.getZ()); return; }
 
@@ -511,12 +514,15 @@ jobs:
                   if (s.launch > 0 && --s.launch == 0) s.vy = 1.15;
               if (target != null && ground && !bot.isUsingItem() && d < 6 && s.mace <= 0 && s.web <= 0
                       && find(bot, Items.MACE) >= 0 && holdAny(bot, Items.WIND_CHARGE)) {
-                  useHeld(level, bot, 90);
-                  s.launch = 2; s.mace = (int) (160 - 100 * skill);
+                  s.mace = (int) (300 - 120 * skill);
+                  if (R.nextDouble() < 0.05 + 0.35 * skill) {
+                      useHeld(level, bot, 90);
+                      s.launch = 2;
+                  }
               }
               if (s.kb != null) { pushX = s.kb.x; pushZ = s.kb.z; s.vy = s.kb.y; s.kb = null; }
                   double oldX = bot.getX(), oldY = bot.getY(), oldZ = bot.getZ();
-                  bot.move(MoverType.SELF, new Vec3(dx / d * forward - dz / d * side + pushX, s.vy, dz / d * forward + dx / d * side + pushZ));
+                  moveBot(bot, new Vec3(dx / d * forward - dz / d * side + pushX, s.vy, dz / d * forward + dx / d * side + pushZ));
                   bot.setDeltaMovement(pushX * 0.6, 0, pushZ * 0.6);
                   bot.doCheckFallDamage(bot.getX() - oldX, bot.getY() - oldY, bot.getZ() - oldZ, ground);
                   level.getChunkSource().move(bot);
@@ -582,7 +588,7 @@ jobs:
                   return;
               }
               if (target != null && s.special <= 0 && d < 4) {
-                  if (use(bot, Items.END_CRYSTAL)) {
+                  if (!airborne(target) && use(bot, Items.END_CRYSTAL)) {
                           level.sendParticles(ParticleTypes.EXPLOSION, target.getX(), target.getY(), target.getZ(), 1, 0, 0, 0, 0);
                           target.hurtServer(level, level.damageSources().explosion(bot, bot), (float) (6 + 8 * skill));
                           s.special = (int) (80 - 55 * skill);
@@ -636,8 +642,8 @@ jobs:
                   if (s.em == 0) {
                       if (!set.emace || target == null || !ground || s.emWait > 0 || s.web > 0 || bot.isUsingItem() || d > 10) return false;
                       if (find(bot, Items.MACE) < 0 || find(bot, Items.ELYTRA) < 0 || find(bot, Items.FIREWORK_ROCKET) < 0) return false;
-                      s.emWait = (int) (240 - 100 * skill);
-                      if (R.nextDouble() >= 0.05 + 0.7 * skill) return false;
+                      s.emWait = (int) (500 - 200 * skill);
+                      if (R.nextDouble() >= 0.02 + 0.33 * skill) return false;
                       swapChest(bot, find(bot, Items.ELYTRA));
                       use(bot, Items.FIREWORK_ROCKET);
                       s.emHit = R.nextDouble() < 0.15 + 0.7 * skill;
@@ -669,7 +675,7 @@ jobs:
                       }
                   }
                   double oldX = bot.getX(), oldY = bot.getY(), oldZ = bot.getZ();
-                  bot.move(MoverType.SELF, new Vec3(x * forward, s.vy, z * forward));
+                  moveBot(bot, new Vec3(x * forward, s.vy, z * forward));
                   bot.doCheckFallDamage(bot.getX() - oldX, bot.getY() - oldY, bot.getZ() - oldZ, s.em > 17
                       && !level.noCollision(bot, bot.getBoundingBox().move(0, -0.1, 0)));
                   level.getChunkSource().move(bot);
@@ -855,15 +861,86 @@ jobs:
                       }
                   }
                   double oldX = bot.getX(), oldY = bot.getY(), oldZ = bot.getZ();
-                  bot.move(MoverType.SELF, new Vec3(dx / d * forward, s.vy, dz / d * forward));
+                  moveBot(bot, new Vec3(dx / d * forward, s.vy, dz / d * forward));
                   bot.doCheckFallDamage(bot.getX() - oldX, bot.getY() - oldY, bot.getZ() - oldZ, ground);
                   level.getChunkSource().move(bot);
                   return true;
               }
 
               static boolean airborne(LivingEntity target) {
-                  return target.isFallFlying()
+                  return target.isFallFlying() || target.fallDistance > 1.3
+                  || (target.getMainHandItem().is(Items.MACE) && !target.onGround())
+                  || (target.getItemBySlot(EquipmentSlot.CHEST).is(Items.ELYTRA) && !target.onGround())
+                  || ((target.getMainHandItem().is(Items.NETHERITE_SPEAR) || target.getMainHandItem().is(Items.DIAMOND_SPEAR)
+                          || target.getMainHandItem().is(Items.IRON_SPEAR)) && (target.isUsingItem() || !target.onGround()))
                       || target.level().noCollision(target, target.getBoundingBox().expandTowards(0, -1.6, 0));
+              }
+
+              static int rank(Item item) {
+                  String id = item.toString();
+                  if (id.equals("minecraft:air")) return 0;
+                  if (id.contains("netherite")) return 6;
+                  if (id.contains("diamond")) return 5;
+                  if (id.contains("iron")) return 4;
+                  if (id.contains("chainmail") || id.contains("copper") || id.contains("turtle")) return 3;
+                  if (id.contains("stone") || id.contains("gold")) return 2;
+                  return 1;
+              }
+
+              static boolean useful(ServerPlayer bot, ItemStack stack) {
+                  Item item = stack.getItem();
+                  String id = item.toString();
+                  var equippable = stack.get(DataComponents.EQUIPPABLE);
+                  if (stack.is(Items.ELYTRA)) return find(bot, item) < 0 && !bot.getItemBySlot(EquipmentSlot.CHEST).is(item);
+                  if (equippable != null && equippable.slot().getType() == EquipmentSlot.Type.HUMANOID_ARMOR)
+                      return rank(item) > rank(bot.getItemBySlot(equippable.slot()).getItem());
+                  for (String kind : new String[]{"_sword", "_axe", "_pickaxe", "_spear"}) {
+                      if (!id.endsWith(kind)) continue;
+                      for (int i = 0; i < 36; i++) {
+                          Item mine = bot.getInventory().getItem(i).getItem();
+                          if (mine.toString().endsWith(kind) && rank(mine) >= rank(item)) return false;
+                      }
+                      return true;
+                  }
+                  if (stack.is(Items.SHIELD) || stack.is(Items.MACE))
+                      return find(bot, item) < 0 && !bot.getOffhandItem().is(item);
+                  if (stack.is(Items.OAK_LOG) || stack.is(Items.COBBLESTONE) || stack.is(Items.RAW_IRON)) return needsGear(bot);
+                  return stack.has(DataComponents.FOOD) || stack.is(Items.TOTEM_OF_UNDYING) || stack.is(Items.SPLASH_POTION)
+                      || stack.is(Items.COBWEB) || stack.is(Items.ENDER_PEARL) || stack.is(Items.WIND_CHARGE)
+                      || stack.is(Items.FIREWORK_ROCKET) || stack.is(Items.END_CRYSTAL) || stack.is(Items.EXPERIENCE_BOTTLE);
+              }
+
+              static boolean loot(ServerLevel level, ServerPlayer p, ServerPlayer bot, State s, LivingEntity target) {
+                  net.minecraft.world.entity.item.ItemEntity best = null;
+                  for (var drop : level.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class,
+                          bot.getBoundingBox().inflate(10, 3, 10), e -> e.isAlive())) {
+                      if (!useful(bot, drop.getItem())) {
+                          if (drop.distanceTo(bot) < 2 && drop.distanceTo(p) > 2) drop.setPickUpDelay(10);
+                      } else if (best == null || bot.distanceTo(drop) < bot.distanceTo(best)) best = drop;
+                  }
+                  if (best == null || target != null || bot.distanceTo(p) > 24) return false;
+                  double dx = best.getX() - bot.getX(), dz = best.getZ() - bot.getZ();
+                  double d = Math.hypot(dx, dz);
+                  if (d < 0.3 || bot.getInventory().getFreeSlot() < 0) return false;
+                  float yaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
+                  bot.setYRot(yaw); bot.setYHeadRot(yaw); bot.setYBodyRot(yaw);
+                  boolean ground = !level.noCollision(bot, bot.getBoundingBox().move(0, -0.1, 0));
+                  if (ground && s.vy <= 0) s.vy = obstacle(level, bot, dx / d, dz / d) == 1 ? 0.42 : -0.08;
+                  else s.vy = (s.vy - 0.08) * 0.98;
+                  double speed = Math.min(d, 0.2);
+                  moveBot(bot, new Vec3(dx / d * speed, s.vy, dz / d * speed));
+                  level.getChunkSource().move(bot);
+                  return true;
+              }
+
+              static void moveBot(ServerPlayer bot, Vec3 step) {
+                  boolean web = bot.level().getBlockStates(bot.getBoundingBox().deflate(0.001))
+                      .anyMatch(state -> state.is(Blocks.COBWEB));
+                  if (web) {
+                      step = new Vec3(step.x * 0.2, step.y * 0.05, step.z * 0.2);
+                      bot.resetFallDistance();
+                  }
+                  bot.move(MoverType.SELF, step);
               }
 
               static void face(ServerPlayer bot, LivingEntity target) {
@@ -955,7 +1032,7 @@ jobs:
                   for (int i : new int[]{5, 14, 23, 32, 33}) inv.setItem(i, PotionContents.createItemStack(Items.SPLASH_POTION, Potions.STRONG_STRENGTH));
                   for (int i : new int[]{6, 15, 16, 24, 25, 34}) inv.setItem(i, PotionContents.createItemStack(Items.SPLASH_POTION, Potions.STRONG_SWIFTNESS));
                   for (int i : new int[]{17, 26, 35}) inv.setItem(i, PotionContents.createItemStack(Items.SPLASH_POTION, Potions.LONG_FIRE_RESISTANCE));
-                  inv.setItem(14, item(level, Items.NETHERITE_SPEAR, 1, Enchantments.SHARPNESS, 5, Enchantments.KNOCKBACK, 2,
+                  inv.setItem(14, item(level, Items.NETHERITE_SPEAR, 1, Enchantments.SHARPNESS, 5,
                       Enchantments.FIRE_ASPECT, 2, Enchantments.LOOTING, 3, Enchantments.UNBREAKING, 3, Enchantments.MENDING, 1));
                   inv.setSelectedSlot(0);
               }
@@ -1234,7 +1311,7 @@ jobs:
                       bot.setSprinting(true);
                   }
                   double oldX = bot.getX(), oldY = bot.getY(), oldZ = bot.getZ();
-                  bot.move(MoverType.SELF, new Vec3(x * 0.25 + push.x, st.vy, z * 0.25 + push.z));
+                  moveBot(bot, new Vec3(x * 0.25 + push.x, st.vy, z * 0.25 + push.z));
                   bot.setDeltaMovement(push.x * 0.6, 0, push.z * 0.6);
                   bot.doCheckFallDamage(bot.getX() - oldX, bot.getY() - oldY, bot.getZ() - oldZ, ground);
                   if (bot.level() == p.level() && bot.distanceTo(p) < 3.5) face(bot, p);
